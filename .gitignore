@@ -4,3 +4,5 @@ data/*.json
 !data/.gitkeep
 *.log
 .DS_Store
+voice-service/.venv/
+voice-service/__pycache__/

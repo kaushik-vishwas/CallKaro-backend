@@ -51,6 +51,9 @@ const callerSchema = new mongoose.Schema(
     /** VIP membership — active while vipExpiresAt is in the future. */
     vipPlan: {type: String, default: null},
     vipExpiresAt: {type: Date, default: null},
+    /** Which expiry we already sent the "ending soon" / "expired" notice for. */
+    vipExpiringNoticeFor: {type: Date, default: null},
+    vipExpiredNoticeFor: {type: Date, default: null},
 
     /**
      * Lifetime coins credited via wallet recharge (not welcome/check-in/VIP bonus).

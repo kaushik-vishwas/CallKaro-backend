@@ -422,9 +422,11 @@ async function sendMessage(auth, conversationId, text) {
       throw err;
     }
 
+    // Free chat only while subscribed AND the plan has the Free chat benefit checked.
     const isVip = Boolean(
       caller.vipExpiresAt &&
-        new Date(caller.vipExpiresAt).getTime() > Date.now(),
+        new Date(caller.vipExpiresAt).getTime() > Date.now() &&
+        require('./vipPlans.service').hasVipBenefit(caller.vipPlan, 'freeChat'),
     );
 
     if (!isVip && cost > 0) {

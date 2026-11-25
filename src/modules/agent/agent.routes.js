@@ -7,6 +7,7 @@ const router = express.Router();
 router.post('/login', agentController.login);
 
 router.get('/me', agentAuthRequired, agentController.me);
+router.get('/call-rates', agentAuthRequired, agentController.callRates);
 router.patch('/profile', agentAuthRequired, agentController.updateProfile);
 router.post('/update-password', agentAuthRequired, agentController.updatePassword);
 router.get('/analytics', agentAuthRequired, agentController.analytics);
@@ -39,6 +40,17 @@ router.get(
   '/receivers/:id/credentials',
   agentAuthRequired,
   agentController.getCredentials,
+);
+
+router.post(
+  '/receivers/:id/approve',
+  agentAuthRequired,
+  agentController.approveReceiver,
+);
+router.post(
+  '/receivers/:id/reject',
+  agentAuthRequired,
+  agentController.rejectReceiver,
 );
 
 module.exports = router;

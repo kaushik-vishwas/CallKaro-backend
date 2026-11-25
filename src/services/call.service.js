@@ -11,6 +11,12 @@ const STALE_CONNECTED_MS = 90_000;
 const ACTIVE_STATUSES = ['ringing', 'accepted', 'connected'];
 const BASE_COIN_RATE = () => Number(config.rewardCoinsPerVideoMinute || 1600);
 
+const {getCallRatesByLevel} = require('./callRates.service');
+const {
+  applyVipCoinDiscount,
+  getVipCoinDiscountPercent,
+} = require('./vipPlans.service');
+
 const ringTimers = new Map();
 
 function isVipActive(caller) {
@@ -20,17 +26,19 @@ function isVipActive(caller) {
 }
 
 function coinRateForReceiverLevel(level) {
-  const rates = config.receiverCoinRatesByLevel || {};
+  // Admin-managed rates (Call Rates tab), cached in callRates.service.
+  const rates = getCallRatesByLevel();
   const n = Number(level) || 3;
-  if (n <= 1) return Math.max(1, Number(rates[1]) || 2000);
-  if (n === 2) return Math.max(1, Number(rates[2]) || 1800);
-  return Math.max(1, Number(rates[3]) || 1600);
+  if (n <= 1) return rates[1];
+  if (n === 2) return rates[2];
+  return rates[3];
 }
 
 function resolveCoinRate(caller, receiverLevel) {
   const base = coinRateForReceiverLevel(receiverLevel);
+  // VIP callers get the reduction set on their plan (Subscriptions tab).
   return isVipActive(caller)
-    ? Math.max(1, Math.round(base * (1400 / 1600)))
+    ? applyVipCoinDiscount(base, caller.vipPlan)
     : base;
 }
 
@@ -71,8 +79,10 @@ function publicCall(doc, {includeProvider = true, caller = null} = {}) {
   const vip =
     Boolean(row.callerSnapshot?.isVip) ||
     (caller ? isVipActive(caller) : false);
+  // Undo the plan discount to show the struck-through regular rate.
+  const pct = vip ? getVipCoinDiscountPercent(caller?.vipPlan) : 0;
   const baseRate = vip
-    ? Math.max(1, Math.round(rate * (1600 / 1400)))
+    ? Math.max(1, Math.round(rate / (1 - pct / 100)))
     : rate;
   const billed = Number(row.billedMinutes || 0);
   const gifts = mapGifts(row.gifts);
@@ -245,6 +255,14 @@ async function forceCloseCall(call, endReason) {
     call.endReason = wasRinging ? 'missed' : 'timeout';
     await call.save();
   }
+  if (!wasRinging && call.endReason === 'stale') {
+    // Accepted but media never connected, or heartbeats stopped mid-call.
+    require('./failureEvent.service').recordServerFailure('call', 'connection', {
+      refId: call.id,
+      userId: call.callerId,
+      stage: call.connectedAt ? 'call_dropped' : 'never_connected',
+    });
+  }
   if (wasRinging) {
     emitToParticipants(call, 'call:missed');
     if (call.receiverId) {
@@ -261,6 +279,14 @@ async function forceCloseCall(call, endReason) {
         callerName,
         callId: call.id,
         callerId: call.callerId,
+      });
+      // Tell the caller their call went unanswered.
+      await notificationService.createForCaller({
+        callerId: call.callerId,
+        type: 'missed_call',
+        title: 'Call not answered',
+        body: 'The receiver did not pick up. Try again in a little while.',
+        data: {callId: call.id, receiverId: call.receiverId},
       });
     } catch {
       /* optional */
@@ -1172,6 +1198,15 @@ async function endCall(auth, callId, reason) {
     await syncReceiverCallEarnings(call);
   }
   await call.save();
+
+  if (call.endReason === 'failed') {
+    // An app ended the call because media failed.
+    require('./failureEvent.service').recordServerFailure('call', 'connection', {
+      refId: call.id,
+      userId: call.callerId,
+      stage: call.connectedAt ? 'call_dropped' : 'never_connected',
+    });
+  }
 
   if (call.connectedAt) {
     const hoursAdded = Math.max(0, Number(call.durationSeconds) || 0) / 3600;

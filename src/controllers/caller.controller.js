@@ -489,6 +489,16 @@ async function createSupportTicket(req, res) {
   }
 }
 
+async function rechargePacks(req, res) {
+  try {
+    const packs = await require('../services/adminRechargePacks.service').listActivePacks();
+    return ok(res, {packs}, 'Recharge packs fetched');
+  } catch (error) {
+    console.error('[caller.rechargePacks]', error);
+    return fail(res, 'Failed to fetch recharge packs.', 500);
+  }
+}
+
 async function createOrder(req, res) {
   try {
     const amount = Number(req.body?.amount);
@@ -726,6 +736,7 @@ module.exports = {
   listSupportTickets,
   getSupportTicket,
   createSupportTicket,
+  rechargePacks,
   createOrder,
   verifyPayment,
   createVipOrder,

@@ -310,24 +310,8 @@ function publicUser(caller) {
 }
 
 function listVipPlans() {
-  return Object.values(config.vipPlans).map(plan => {
-    const discount =
-      plan.originalInr > plan.priceInr
-        ? Math.round(((plan.originalInr - plan.priceInr) / plan.originalInr) * 100)
-        : 0;
-    return {
-      id: plan.id,
-      label: plan.label,
-      title: plan.title,
-      priceInr: plan.priceInr,
-      originalInr: plan.originalInr,
-      days: plan.days,
-      bonusCoins: plan.bonusCoins,
-      perDayLabel: plan.perDayLabel,
-      saveBadge: plan.saveBadge || null,
-      discountPercent: discount,
-    };
-  });
+  // Admin-managed plans (VIP Plans page); only active ones are offered.
+  return require('./vipPlans.service').listActiveVipPlansForCaller();
 }
 
 async function getVipStatus(userId) {
@@ -346,9 +330,9 @@ async function getVipStatus(userId) {
 }
 
 async function activateVip(userId, planId) {
-  const plan = config.vipPlans[planId];
-  if (!plan) {
-    return {ok: false, message: 'Invalid VIP plan. Use weekly or monthly.'};
+  const plan = require('./vipPlans.service').getVipPlan(planId);
+  if (!plan || plan.status !== 'active') {
+    return {ok: false, message: 'This VIP plan is not available. Choose another plan.'};
   }
 
   const caller = await findUserById(userId);
@@ -943,13 +927,6 @@ async function getRewardsStatus(userId) {
   return buildRewardsSnapshot(caller);
 }
 
-function isAllowedRechargeAmount(amount) {
-  return Number.isInteger(amount) && amount >= 100 && amount % 100 === 0;
-}
-
-function coinsForAmount(amountInr) {
-  return Math.round((amountInr / 100) * config.coinsPer100Inr);
-}
 
 function verifyRazorpaySignature(orderId, paymentId, signature) {
   const expected = crypto
@@ -974,15 +951,19 @@ function verifyRazorpaySignature(orderId, paymentId, signature) {
 }
 
 async function createRechargeOrder(userId, amount) {
-  if (!isAllowedRechargeAmount(amount)) {
+  // Coins come from the admin-managed recharge pack for this exact amount.
+  const pack = Number.isInteger(amount)
+    ? await require('./adminRechargePacks.service').findActivePackByAmount(amount)
+    : null;
+  if (!pack) {
     return {
       ok: false,
-      message: 'Allowed amounts: 100, 200, 300, 400... only',
+      message: 'This recharge package is not available. Please choose another.',
     };
   }
 
   const amountPaise = amount * 100;
-  const coins = coinsForAmount(amount);
+  const coins = pack.coins;
   const {createRazorpayOrder} = require('./razorpay.service');
 
   let rzpOrder;
@@ -1031,9 +1012,9 @@ async function createRechargeOrder(userId, amount) {
 }
 
 async function createVipOrder(userId, planId) {
-  const plan = config.vipPlans[planId];
-  if (!plan) {
-    return {ok: false, message: 'Invalid VIP plan. Use weekly or monthly.'};
+  const plan = require('./vipPlans.service').getVipPlan(planId);
+  if (!plan || plan.status !== 'active') {
+    return {ok: false, message: 'This VIP plan is not available. Choose another plan.'};
   }
 
   const amount = Number(plan.priceInr);
@@ -1147,6 +1128,12 @@ async function verifyRechargePayment(userId, payload) {
   }
 
   if (!verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
+    require('./failureEvent.service').recordServerFailure('payment', 'gateway', {
+      refId: razorpayOrderId,
+      userId,
+      stage: 'signature_mismatch',
+      message: 'Invalid payment signature.',
+    });
     return {ok: false, message: 'Invalid payment signature.'};
   }
 
@@ -1165,7 +1152,19 @@ async function verifyRechargePayment(userId, payload) {
     return {ok: false, message: 'Caller not found.'};
   }
 
-  caller.coins = (caller.coins || 0) + order.coins;
+  // Subscribers get a bonus on every recharge (plan % of the recharged coins).
+  const subscribed = Boolean(
+    caller.vipExpiresAt && new Date(caller.vipExpiresAt).getTime() > Date.now(),
+  );
+  const bonusPct = subscribed
+    ? require('./vipPlans.service').getVipRechargeBonusPercent(caller.vipPlan)
+    : 0;
+  const bonusCoins = Math.floor((Number(order.coins) || 0) * bonusPct / 100);
+  order.bonusCoins = bonusCoins;
+  await order.save();
+
+  const totalCoinsAdded = Number(order.coins || 0) + bonusCoins;
+  caller.coins = (caller.coins || 0) + totalCoinsAdded;
   caller.lifetimeRechargedCoins =
     Math.max(0, Number(caller.lifetimeRechargedCoins || 0)) +
     Math.max(0, Number(order.coins || 0));
@@ -1177,10 +1176,12 @@ async function verifyRechargePayment(userId, payload) {
       callerId: userId,
       type: 'recharge_success',
       title: 'Recharge successful',
-      body: `${order.coins.toLocaleString('en-IN')} coins added to your wallet.`,
+      body: bonusCoins > 0
+        ? `${order.coins.toLocaleString('en-IN')} coins + ${bonusCoins.toLocaleString('en-IN')} subscriber bonus added to your wallet.`
+        : `${order.coins.toLocaleString('en-IN')} coins added to your wallet.`,
       data: {
         orderId: razorpayOrderId,
-        coinsAdded: order.coins,
+        coinsAdded: totalCoinsAdded,
         coins: caller.coins,
         level: getCallerLevelSnapshot(caller).level,
       },
@@ -1194,7 +1195,9 @@ async function verifyRechargePayment(userId, payload) {
       orderId: razorpayOrderId,
       paymentId: razorpayPaymentId,
       purpose: 'recharge',
-      coinsAdded: order.coins,
+      coinsAdded: totalCoinsAdded,
+      baseCoinsAdded: Number(order.coins || 0),
+      bonusCoinsAdded: bonusCoins,
       coins: caller.coins,
       level: levelSnap.level,
       levelProgress: levelSnap.levelProgress,
@@ -1237,17 +1240,18 @@ function derivePresence(receiver, {busyIds, connectedIds} = {}) {
 }
 
 function coinRatesForLevel(level) {
-  const rates = require('../config').config.receiverCoinRatesByLevel || {};
+  const rates = require('./callRates.service').getCallRatesByLevel();
   const n = Number(level) || 3;
-  const base =
-    n <= 1
-      ? Math.max(1, Number(rates[1]) || 2000)
-      : n === 2
-        ? Math.max(1, Number(rates[2]) || 1800)
-        : Math.max(1, Number(rates[3]) || 1600);
+  const base = n <= 1 ? rates[1] : n === 2 ? rates[2] : rates[3];
+  const vips = require('./vipPlans.service');
+  // Rate a VIP caller pays on each plan; the app picks the viewer's own plan.
+  const vipCoinRates = Object.fromEntries(
+    vips.PLAN_IDS.map(planId => [planId, vips.applyVipCoinDiscount(base, planId)]),
+  );
   return {
     coinRate: base,
-    vipCoinRate: Math.max(1, Math.round(base * (1400 / 1600))),
+    vipCoinRate: vipCoinRates.weekly,
+    vipCoinRates,
   };
 }
 

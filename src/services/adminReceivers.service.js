@@ -44,6 +44,22 @@ function genderLabel(gender) {
   return gender.charAt(0).toUpperCase() + gender.slice(1);
 }
 
+/**
+ * Admin display stage:
+ *   draft → 'draft'; pending_onboarding / pending_review → 'pending';
+ *   active → 'active'; inactive → 'suspended';
+ *   rejected → 'blocked' (admin block) or 'rejected' (KYC rejection).
+ */
+function receiverStage(receiver) {
+  const s = receiver?.status;
+  if (s === 'draft') return 'draft';
+  if (s === 'pending_onboarding' || s === 'pending_review' || s === 'agent_approved') return 'pending';
+  if (s === 'active') return 'active';
+  if (s === 'inactive') return 'suspended';
+  if (s === 'rejected') return receiver.blockedAt ? 'blocked' : 'rejected';
+  return 'pending';
+}
+
 function mapUiStatus(status) {
   if (status === 'active') return 'active';
   if (status === 'rejected') return 'blocked';
@@ -136,6 +152,7 @@ function toListItem(receiver, agent, rank, topPerformer) {
     rank,
     status: mapUiStatus(receiver.status),
     statusKey: receiver.status,
+    stage: receiverStage(receiver),
     presence: derivePresence(receiver),
     topPerformer: Boolean(topPerformer),
     level: Number(receiver.level) || 1,
@@ -166,8 +183,13 @@ async function listReceivers({
     }
   }
 
-  if (tab === 'blocked') {
-    filter.status = 'rejected';
+  // "Suspended" tab: admin-suspended, plus admin-blocked (rejected + blockedAt).
+  // "blocked" is kept as an alias for older clients.
+  if (tab === 'suspended' || tab === 'blocked') {
+    filter.$and = [
+      ...(filter.$and || []),
+      {$or: [{status: 'inactive'}, {status: 'rejected', blockedAt: {$ne: null}}]},
+    ];
   }
 
   const query = String(q || '').trim();
@@ -232,9 +254,11 @@ async function listReceivers({
 }
 
 async function getReceiverStats() {
-  const [totalReceivers, blocked, active, earningsAgg] = await Promise.all([
+  const [totalReceivers, suspended, active, earningsAgg] = await Promise.all([
     Receiver.countDocuments(),
-    Receiver.countDocuments({status: 'rejected'}),
+    Receiver.countDocuments({
+      $or: [{status: 'inactive'}, {status: 'rejected', blockedAt: {$ne: null}}],
+    }),
     Receiver.find({status: 'active'}).select('id updatedAt earnings').lean(),
     Receiver.aggregate([
       {
@@ -255,7 +279,8 @@ async function getReceiverStats() {
     totalReceivers,
     onlineNow,
     offline,
-    blocked,
+    suspended,
+    blocked: suspended,
     totalRevenue,
     totalEarnings,
     // Withdrawals not modeled — soft placeholders from earnings split
@@ -523,6 +548,7 @@ async function updateReceiverStatus(id, action, reasonText = '') {
     receiver.status = 'rejected';
     receiver.rejectionReason =
       note || receiver.rejectionReason || 'Blocked by admin';
+    receiver.blockedAt = new Date();
     receiver.isOnline = false;
   } else if (action === 'suspend') {
     receiver.status = 'inactive';
@@ -534,13 +560,21 @@ async function updateReceiverStatus(id, action, reasonText = '') {
     receiver.status = 'active';
     receiver.activatedAt = receiver.activatedAt || new Date();
     receiver.rejectionReason = '';
+    receiver.blockedAt = null;
   } else if (action === 'warn') {
-    // Soft warning — keep status, notify receiver.
-    if (note) {
-      receiver.rejectionReason = note;
+    // Soft warning — status unchanged; the message goes to the receiver
+    // app as a notification. Not stored in rejectionReason (that field
+    // explains a rejection/block and must not be overwritten).
+    if (!note) return {ok: false, message: 'Warning message is required.'};
+    if (note.length > 500) {
+      return {ok: false, message: 'Warning message must be 500 characters or fewer.'};
     }
   } else {
     return {ok: false, message: 'Invalid action.'};
+  }
+
+  if (action === 'block' || action === 'suspend') {
+    await require('./receiverOnlineSession.service').trackOffline(receiver.id);
   }
 
   await receiver.save();
@@ -556,7 +590,10 @@ async function updateReceiverStatus(id, action, reasonText = '') {
       await notificationService.notifyReceiverAdminAction({
         receiverId: receiver.id,
         action,
-        reason: String(receiver.rejectionReason || note || ''),
+        reason:
+          action === 'warn'
+            ? note
+            : String(receiver.rejectionReason || note || ''),
       });
     }
   } catch (err) {
@@ -581,7 +618,8 @@ function publicPendingRow(receiver) {
 }
 
 async function listPendingReceivers() {
-  const receivers = await Receiver.find({status: 'pending_review'})
+  // Admin queue: only receivers the agent has already approved.
+  const receivers = await Receiver.find({status: 'agent_approved'})
     .sort({submittedAt: -1, updatedAt: -1})
     .lean();
 
@@ -606,7 +644,10 @@ async function approveReceiver(id) {
   if (receiver.status === 'active') {
     return getReceiverDetail(receiver.id);
   }
-  if (!['pending_review', 'pending_onboarding', 'inactive', 'rejected', 'draft'].includes(receiver.status)) {
+  if (receiver.status === 'pending_review') {
+    return {ok: false, message: 'Waiting for agent approval first.', status: 400};
+  }
+  if (!['agent_approved', 'pending_onboarding', 'inactive', 'rejected', 'draft'].includes(receiver.status)) {
     return {
       ok: false,
       message: 'Receiver cannot be approved from this status.',
@@ -616,6 +657,7 @@ async function approveReceiver(id) {
   receiver.status = 'active';
   receiver.activatedAt = new Date();
   receiver.rejectionReason = '';
+  receiver.blockedAt = null;
   await receiver.save();
   return getReceiverDetail(receiver.id);
 }
@@ -631,6 +673,7 @@ async function rejectReceiver(id, reason) {
   }
   receiver.status = 'rejected';
   receiver.rejectionReason = String(reason).trim();
+  receiver.blockedAt = null; // KYC rejection, not a block
   await receiver.save();
   return getReceiverDetail(receiver.id);
 }
@@ -666,6 +709,7 @@ async function terminateReceiver(id, reason) {
 }
 
 module.exports = {
+  receiverStage,
   listReceivers,
   getReceiverStats,
   getReceiverDetail,

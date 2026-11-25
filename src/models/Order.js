@@ -14,6 +14,8 @@ const orderSchema = new mongoose.Schema(
     amount: {type: Number, required: true},
     amountPaise: {type: Number, required: true},
     coins: {type: Number, default: 0},
+    /** Subscriber recharge bonus credited on top of `coins` (recharge orders only). */
+    bonusCoins: {type: Number, default: 0},
     currency: {type: String, default: 'INR'},
     status: {
       type: String,

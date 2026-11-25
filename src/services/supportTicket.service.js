@@ -132,6 +132,16 @@ async function createTicket(owner, payload = {}) {
     }))
     .filter(item => item.url);
 
+  // Active VIP subscribers get priority in the admin queue.
+  const ticketCaller = owner.callerId
+    ? await Caller.findOne({id: owner.callerId}).select('vipExpiresAt vipPlan').lean()
+    : null;
+  const priority = Boolean(
+    ticketCaller?.vipExpiresAt &&
+      new Date(ticketCaller.vipExpiresAt).getTime() > Date.now() &&
+      require('./vipPlans.service').hasVipBenefit(ticketCaller.vipPlan, 'prioritySupport'),
+  );
+
   const id = await nextTicketId();
   const ticket = await SupportTicket.create({
     id,
@@ -145,6 +155,7 @@ async function createTicket(owner, payload = {}) {
     attachments,
     // New tickets start as open so they appear under admin "Open" filter.
     status: 'open',
+    priority,
   });
 
   return {ok: true, ticket: publicTicket(ticket)};
@@ -173,6 +184,7 @@ async function resolveUserNames(tickets) {
 }
 
 function toAdminTicket(ticket, callerMap, receiverMap) {
+  const priority = Boolean(ticket.priority);
   const isCaller = Boolean(ticket.callerId);
   const user = isCaller
     ? callerMap[ticket.callerId]
@@ -187,6 +199,7 @@ function toAdminTicket(ticket, callerMap, receiverMap) {
     const url = attachmentPublicUrl(file.url);
     const isDoc = file.type === 'document';
     return {
+    priority,
       id: `${ticket.id}-att-${index}`,
       name: file.name || (isDoc ? 'Document' : 'Screenshot'),
       type: isDoc ? 'pdf' : 'image',
@@ -314,7 +327,7 @@ async function adminListTickets({
   const [total, rows] = await Promise.all([
     SupportTicket.countDocuments(filter),
     SupportTicket.find(filter)
-      .sort({createdAt: -1})
+      .sort({priority: -1, createdAt: -1})
       .skip(skip)
       .limit(limitNum)
       .lean(),

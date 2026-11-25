@@ -10,6 +10,7 @@ const STATUS_LABEL = {
   draft: 'Inactive',
   pending_onboarding: 'Inactive',
   pending_review: 'Pending Review',
+  agent_approved: 'Pending Review',
   active: 'Active',
   inactive: 'Inactive',
   rejected: 'Inactive',
@@ -93,6 +94,8 @@ function publicReceiverListItem(receiver, rank = null) {
     level: receiver.level,
     status: STATUS_LABEL[receiver.status] || 'Inactive',
     statusKey: receiver.status,
+    // Same display stage the admin panel shows (Draft/Pending/Approved/Suspended/Rejected).
+    stage: require('./adminReceivers.service').receiverStage(receiver),
     totalHours: Number(hours.toFixed(2)),
     earnings: receiver.earnings || 0,
     rank: rank == null ? null : Number(rank),
@@ -182,12 +185,19 @@ async function findAgentById(id) {
 
 async function login(email, password) {
   const agent = await findAgentByEmail(email);
-  if (!agent || !agent.isActive) {
+  if (!agent) {
     return {ok: false, message: 'Invalid email or password.'};
   }
   const match = await bcrypt.compare(password, agent.passwordHash);
   if (!match) {
     return {ok: false, message: 'Invalid email or password.'};
+  }
+  // Only after the password is confirmed, so suspension isn't revealed to others.
+  if (!agent.isActive) {
+    return {
+      ok: false,
+      message: require('../utils/accountMessages').suspendedMessage(),
+    };
   }
   return {ok: true, agent};
 }
@@ -215,6 +225,21 @@ async function updatePassword(agentId, currentPassword, newPassword) {
 }
 
 async function createReceiver(agentId, {name, age, gender, level, asDraft = false}) {
+  // Enforce the admin-set "Number of Profiles" cap (rejected don't count).
+  const owner = await findAgentById(agentId);
+  if (owner?.profileLimit) {
+    const used = await Receiver.countDocuments({
+      agentId,
+      status: {$ne: 'rejected'},
+    });
+    if (used >= owner.profileLimit) {
+      return {
+        ok: false,
+        message: `Profile limit reached (${owner.profileLimit}). Contact the admin to increase it.`,
+      };
+    }
+  }
+
   const ageNum = Number(age);
   const levelNum = Number(level);
 
@@ -267,7 +292,7 @@ async function listReceivers(agentId, {status, q} = {}) {
     filter.status = {
       $in: ['inactive', 'pending_onboarding', 'draft', 'rejected'],
     };
-  } else if (status === 'Pending Review') filter.status = 'pending_review';
+  } else if (status === 'Pending Review') filter.status = {$in: ['pending_review', 'agent_approved']};
 
   let receivers = await Receiver.find(filter).lean();
 
@@ -340,7 +365,7 @@ async function getReceiverStats(agentId) {
 async function getCredentials(agentId, receiverId) {
   const receiver = await getReceiverForAgent(agentId, receiverId);
   if (!receiver) return {ok: false, message: 'Receiver not found.', status: 404};
-  if (!['active', 'pending_review', 'pending_onboarding'].includes(receiver.status)) {
+  if (!['active', 'pending_review', 'agent_approved', 'pending_onboarding'].includes(receiver.status)) {
     return {
       ok: false,
       message: 'Credentials are not available for this receiver.',
@@ -361,7 +386,7 @@ async function getCredentials(agentId, receiverId) {
 async function listCredentialReceivers(agentId) {
   const receivers = await Receiver.find({
     agentId,
-    status: {$in: ['active', 'pending_review', 'pending_onboarding']},
+    status: {$in: ['active', 'pending_review', 'agent_approved', 'pending_onboarding']},
   })
     .sort({updatedAt: -1})
     .lean();
@@ -516,6 +541,45 @@ async function submitForReview(agentId, receiverId, payload = {}) {
   return {ok: true, receiver};
 }
 
+/** Agent approves a receiver they added. Admin approval is the next step. */
+async function approveByAgent(agentId, receiverId) {
+  const receiver = await getReceiverForAgent(agentId, receiverId);
+  if (!receiver) return {ok: false, message: 'Receiver not found.', status: 404};
+  if (receiver.status === 'agent_approved') return {ok: true, receiver};
+  if (receiver.status !== 'pending_review') {
+    return {
+      ok: false,
+      message: 'Only receivers waiting for agent review can be approved.',
+      status: 400,
+    };
+  }
+  receiver.status = 'agent_approved';
+  receiver.agentApprovedAt = new Date();
+  receiver.rejectionReason = '';
+  await receiver.save();
+  return {ok: true, receiver};
+}
+
+/** Agent rejects a receiver; the receiver can fix the profile and resubmit. */
+async function rejectByAgent(agentId, receiverId, reason) {
+  const text = String(reason || '').trim();
+  if (!text) return {ok: false, message: 'Rejection reason is required.', status: 400};
+  const receiver = await getReceiverForAgent(agentId, receiverId);
+  if (!receiver) return {ok: false, message: 'Receiver not found.', status: 404};
+  if (receiver.status !== 'pending_review') {
+    return {
+      ok: false,
+      message: 'Only receivers waiting for agent review can be rejected.',
+      status: 400,
+    };
+  }
+  receiver.status = 'rejected';
+  receiver.rejectionReason = text;
+  receiver.blockedAt = null;
+  await receiver.save();
+  return {ok: true, receiver};
+}
+
 async function getAgentAnalytics(agentId) {
   const Call = require('../models/Call');
   const receivers = await Receiver.find({agentId}).lean();
@@ -657,5 +721,7 @@ module.exports = {
   listCredentialReceivers,
   updateProxyProfile,
   submitForReview,
+  approveByAgent,
+  rejectByAgent,
   buildOnboardingLink,
 };

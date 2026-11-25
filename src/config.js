@@ -12,6 +12,12 @@ const config = {
   // Used only when EMAIL is not configured (local fallback)
   devOtp: process.env.DEV_OTP || '1234',
   emailUser: (process.env.EMAIL_USER || '').trim(),
+  /** Admin contact shown to suspended users. Falls back to EMAIL_USER if unset. */
+  adminContactEmail: (
+    process.env.ADMIN_CONTACT_EMAIL ||
+    process.env.EMAIL_USER ||
+    ''
+  ).trim(),
   // Gmail app passwords are often pasted with spaces — strip them
   emailAppPassword: (process.env.EMAIL_APP_PASSWORD || '').replace(/\s+/g, ''),
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_local_key',
@@ -67,28 +73,35 @@ const config = {
   ],
   /** Non-VIP callers pay this many coins per outbound chat message. VIP = free. */
   coinsPerChatMessage: Number(process.env.COINS_PER_CHAT_MESSAGE || 10),
-  /** VIP plans (INR). Weekly gets activation bonus wallet coins. */
+  /**
+   * VIP subscription plans (INR). Defaults only — the admin Subscriptions tab
+   * edits the live values. coinDiscountPercent = reduction on the per-minute
+   * coin rate while the plan is active.
+   */
   vipPlans: {
     weekly: {
       id: 'weekly',
       label: 'Weekly',
       title: 'Weekly VIP',
-      priceInr: Number(process.env.VIP_WEEKLY_PRICE_INR || 149),
-      originalInr: Number(process.env.VIP_WEEKLY_ORIGINAL_INR || 149),
+      priceInr: Number(process.env.VIP_WEEKLY_PRICE_INR || 499),
+      originalInr: Number(process.env.VIP_WEEKLY_ORIGINAL_INR || 499),
       days: Number(process.env.VIP_WEEKLY_DAYS || 7),
       bonusCoins: Number(process.env.VIP_WEEKLY_BONUS_COINS || 1000),
-      perDayLabel: '₹21/day · try it out',
+      perDayLabel: '',
+      coinDiscountPercent: Number(process.env.VIP_WEEKLY_COIN_DISCOUNT_PERCENT || 10),
+      rechargeBonusPercent: Number(process.env.VIP_WEEKLY_RECHARGE_BONUS_PERCENT || 1),
     },
     monthly: {
       id: 'monthly',
       label: 'Monthly',
       title: 'Monthly VIP',
-      priceInr: Number(process.env.VIP_MONTHLY_PRICE_INR || 399),
-      originalInr: Number(process.env.VIP_MONTHLY_ORIGINAL_INR || 596),
+      priceInr: Number(process.env.VIP_MONTHLY_PRICE_INR || 899),
+      originalInr: Number(process.env.VIP_MONTHLY_ORIGINAL_INR || 899),
       days: Number(process.env.VIP_MONTHLY_DAYS || 30),
       bonusCoins: Number(process.env.VIP_MONTHLY_BONUS_COINS || 0),
-      perDayLabel: '₹13/day · best value',
-      saveBadge: 'SAVE 30%',
+      perDayLabel: '',
+      coinDiscountPercent: Number(process.env.VIP_MONTHLY_COIN_DISCOUNT_PERCENT || 20),
+      rechargeBonusPercent: Number(process.env.VIP_MONTHLY_RECHARGE_BONUS_PERCENT || 2),
     },
   },
   // Used when generating receiver onboarding links for the agent panel
@@ -119,11 +132,41 @@ const config = {
   rekognitionFaceMatchThreshold: Number(
     process.env.AWS_REKOGNITION_FACE_MATCH_THRESHOLD || 95,
   ),
+  /** KYC video face must match at least one profile photo at this similarity. */
+  rekognitionProfileMatchThreshold: Number(
+    process.env.AWS_REKOGNITION_PROFILE_MATCH_THRESHOLD || 80,
+  ),
   rekognitionRegion: (
     process.env.AWS_REKOGNITION_REGION ||
     process.env.AWS_S3_REGION ||
     'ap-south-1'
   ).trim(),
+
+  /**
+   * Receiver onboarding audio check. Calls the local voice-service (voice-service/app.py),
+   * which runs a free open-source model on this machine. Fails closed if it is unreachable.
+   */
+  voiceGenderServiceUrl: (
+    process.env.VOICE_GENDER_SERVICE_URL || 'http://127.0.0.1:8001/classify'
+  ).trim(),
+  /** Minimum confidence for a female/male decision (female is the model's weaker side). */
+  voiceGenderMinConfidence: Number(process.env.VOICE_GENDER_FEMALE_MIN_CONFIDENCE || 0.7),
+  voiceGenderTimeoutMs: Number(process.env.VOICE_GENDER_TIMEOUT_MS || 120000),
+  /**
+   * required = gender must match (fails closed). off = skip the model; speech/length checks still apply.
+   * RECEIVER_VOICE_GENDER_VERIFICATION_MODE takes precedence over VOICE_GENDER_VERIFICATION_MODE.
+   */
+  voiceGenderVerificationMode: (
+    process.env.RECEIVER_VOICE_GENDER_VERIFICATION_MODE ||
+    process.env.VOICE_GENDER_VERIFICATION_MODE ||
+    'required'
+  )
+    .trim()
+    .toLowerCase(),
+  audioMinSeconds: Number(process.env.AUDIO_MIN_SECONDS || 10),
+  audioMinVoicedRatio: Number(process.env.AUDIO_MIN_VOICED_RATIO || 0.2),
+  audioSilenceRms: Number(process.env.AUDIO_SILENCE_RMS || 0.02),
+  uploadMaxAudioMb: Number(process.env.UPLOAD_MAX_AUDIO_MB || 10),
 
   /**
    * Video calling media provider.

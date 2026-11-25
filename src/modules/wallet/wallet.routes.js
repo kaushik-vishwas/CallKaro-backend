@@ -40,6 +40,7 @@ router.get(
   authRequired,
   callerController.getSupportTicket,
 );
+router.get('/recharge-packs', authRequired, callerController.rechargePacks);
 router.post('/recharge/create-order', authRequired, callerController.createOrder);
 router.post('/recharge/verify-payment', authRequired, callerController.verifyPayment);
 router.get('/vip-status', authRequired, callerController.vipStatus);

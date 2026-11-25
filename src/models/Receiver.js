@@ -59,6 +59,7 @@ const receiverSchema = new mongoose.Schema(
         'draft',
         'pending_onboarding',
         'pending_review',
+        'agent_approved',
         'active',
         'inactive',
         'rejected',
@@ -93,6 +94,10 @@ const receiverSchema = new mongoose.Schema(
     /** AWS Rekognition FaceId from KYC video face frame. */
     faceId: {type: String, default: '', index: true},
     faceIndexedAt: {type: Date, default: null},
+    /** Set when the agent approves; admin approval is the final step. */
+    agentApprovedAt: {type: Date, default: null},
+    /** Result of the onboarding voice/gender check (status: passed | failed | manual_review). */
+    audioVerification: {type: mongoose.Schema.Types.Mixed, default: null},
     totalHours: {type: Number, default: 0},
     earnings: {type: Number, default: 0},
     /** Available wallet balance (INR). */
@@ -134,6 +139,11 @@ const receiverSchema = new mongoose.Schema(
     submittedAt: {type: Date, default: null},
     activatedAt: {type: Date, default: null},
     rejectionReason: {type: String, default: ''},
+    /**
+     * Set when an admin blocks the receiver. Both block and KYC rejection
+     * use status 'rejected'; this tells them apart (Blocked vs Rejected).
+     */
+    blockedAt: {type: Date, default: null},
   },
   {timestamps: true, collection: 'receivers'},
 );

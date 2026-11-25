@@ -15,6 +15,14 @@ const agentSchema = new mongoose.Schema(
     },
     name: {type: String, required: true, trim: true},
     phone: {type: String, default: ''},
+    location: {type: String, default: '', trim: true},
+    /**
+     * Max receiver profiles this agent may create (rejected ones don't
+     * count). null = no limit (agents created before this field existed).
+     */
+    profileLimit: {type: Number, default: null, min: 1},
+    /** Agreed per-minute charge in INR — recorded for admin reference. */
+    perMinuteCharge: {type: Number, default: null, min: 0},
     agentCode: {type: String, required: true, unique: true, trim: true},
     avatarUrl: {type: String, default: ''},
     passwordHash: {type: String, required: true},

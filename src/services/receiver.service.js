@@ -78,6 +78,9 @@ async function publicOnboardingReceiver(receiver) {
     level: receiver.level,
     status: receiver.status,
     rejectionReason: receiver.rejectionReason || '',
+    audioVerified: ['passed', 'manual_review'].includes(
+      receiver.audioVerification?.status,
+    ),
     bio: receiver.bio || '',
     languages: receiver.languages || [],
     photos,
@@ -165,6 +168,20 @@ async function saveOnboarding(token, payload = {}) {
   // Video KYC only: block duplicate faces via Rekognition.
   if (payload.kyc?.videoUrl) {
     const faceDedup = require('./faceDedup.service');
+    // The KYC video face must match one of the profile photos (checked before indexing).
+    const profileMatch = await faceDedup.assertFaceMatchesProfilePhotos({
+      faceImageUrl:
+        nextKyc.faceImageUrl ||
+        faceDedup.resolveFaceImageUrl(receiver, nextKyc),
+      photos: receiver.photos,
+    });
+    if (!profileMatch.ok) {
+      return {
+        ok: false,
+        message: profileMatch.message,
+        status: profileMatch.status || 400,
+      };
+    }
     const check = await faceDedup.assertUniqueKycFace({
       receiver,
       imageUrl:
@@ -271,8 +288,31 @@ async function submitOnboarding(token, payload = {}) {
     merged.kyc.faceImageUrl || videoThumb || photos[0] || '',
   );
 
-  // Final gate on submit: same face must not belong to another receiver.
+  // Final gate on submit: the audio (voice) check must have passed or been sent for review.
+  const audioStatus = receiver.audioVerification?.status;
+  if (audioStatus !== 'passed' && audioStatus !== 'manual_review') {
+    return {
+      ok: false,
+      message: 'Complete the audio verification step before submitting.',
+      status: 400,
+    };
+  }
+
+  // Final gate on submit: the KYC video face must match one of the profile photos.
   const faceDedup = require('./faceDedup.service');
+  const profileMatch = await faceDedup.assertFaceMatchesProfilePhotos({
+    faceImageUrl: faceImageUrl || faceDedup.resolveFaceImageUrl(receiver, merged.kyc),
+    photos,
+  });
+  if (!profileMatch.ok) {
+    return {
+      ok: false,
+      message: profileMatch.message,
+      status: profileMatch.status || 400,
+    };
+  }
+
+  // Final gate on submit: same face must not belong to another receiver.
   const check = await faceDedup.assertUniqueKycFace({
     receiver,
     imageUrl: faceImageUrl || faceDedup.resolveFaceImageUrl(receiver, merged.kyc),
@@ -313,6 +353,60 @@ async function submitOnboarding(token, payload = {}) {
   await receiver.save();
 
   return {ok: true, receiver};
+}
+
+/**
+ * Onboarding audio step: check the uploaded WAV for speech and gender match.
+ * The result is stored on the receiver; submit is blocked until it passes (or goes to review).
+ */
+async function verifyOnboardingAudio(token, audioBuffer) {
+  const receiver = await findByOnboardingToken(token);
+  if (!receiver) {
+    return {ok: false, message: 'Onboarding link not found.', status: 404};
+  }
+  if (!['pending_onboarding', 'draft'].includes(receiver.status)) {
+    return {
+      ok: false,
+      message: 'Profile can no longer be edited from this link.',
+      status: 400,
+    };
+  }
+  if (!receiver.kyc?.videoUrl) {
+    return {
+      ok: false,
+      message: 'Record your verification video first.',
+      status: 400,
+    };
+  }
+
+  const voice = require('./audioVerification.service');
+  if (!voice.isConfigured()) {
+    console.error('[audio-verify] VOICE_GENDER_SERVICE_URL is not set.');
+    return {
+      ok: false,
+      message: 'Voice verification is not set up on the server yet. Please try again later.',
+      status: 503,
+    };
+  }
+
+  let result;
+  try {
+    result = await voice.evaluateVoice({
+      declaredGender: receiver.gender,
+      audioBuffer,
+    });
+  } catch (error) {
+    console.error('[audio-verify]', error.message || error);
+    return {
+      ok: false,
+      message: 'Voice verification is temporarily unavailable. Please try again in a moment.',
+      status: 503,
+    };
+  }
+
+  receiver.audioVerification = {...result, checkedAt: new Date()};
+  await receiver.save();
+  return {ok: true, result: receiver.audioVerification};
 }
 
 async function retryOnboarding(token) {
@@ -517,6 +611,10 @@ async function setOnlineStatus(receiverId, isOnline) {
 
   if (nextOnline && !wasOnline) {
     receiver.onlineStartedAt = new Date();
+    await require('./receiverOnlineSession.service').trackOnline(
+      receiver.id,
+      receiver.onlineStartedAt,
+    );
   } else if (!nextOnline && wasOnline) {
     try {
       const leaderboardService = require('./leaderboard.service');
@@ -727,6 +825,7 @@ async function requestAccountDeletion(receiverId, reason = '') {
   receiver.deletionRequestedAt = new Date();
   receiver.deletionReason = trimmed.slice(0, 200);
   receiver.isOnline = false;
+  await require('./receiverOnlineSession.service').trackOffline(receiver.id);
   await receiver.save();
   return {ok: true, receiver};
 }
@@ -784,6 +883,7 @@ module.exports = {
   getOnboarding,
   saveOnboarding,
   submitOnboarding,
+  verifyOnboardingAudio,
   retryOnboarding,
   findByLoginEmail,
   findById,

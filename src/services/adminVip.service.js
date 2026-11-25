@@ -22,30 +22,31 @@ function emptyCalls() {
 }
 
 function planLabel(planId) {
-  const plan = config.vipPlans?.[planId];
+  const plan = require('./vipPlans.service').getVipPlan(planId);
   if (plan?.title) return plan.title;
   if (!planId) return 'VIP';
   return `${String(planId).charAt(0).toUpperCase()}${String(planId).slice(1)} VIP`;
 }
 
 function listPlans() {
-  return Object.values(config.vipPlans || {}).map(plan => {
-    const popular = plan.id === 'monthly';
-    return {
-      id: plan.id,
-      name: plan.title || plan.label || plan.id,
-      durationDays: Number(plan.days) || 0,
-      durationLabel: `${Number(plan.days) || 0} Days`,
-      price: Number(plan.priceInr) || 0,
-      originalPrice: Number(plan.originalInr) || Number(plan.priceInr) || 0,
-      bonusCoins: Number(plan.bonusCoins) || 0,
-      perDayLabel: plan.perDayLabel || '',
-      saveBadge: plan.saveBadge || null,
-      status: 'active',
-      popular,
-      icon: plan.id === 'weekly' ? 'bolt' : 'calendar',
-    };
-  });
+  const plans = require('./vipPlans.service').getVipPlanCache();
+  return Object.values(plans).map(plan => ({
+    id: plan.id,
+    name: plan.title || plan.label || plan.id,
+    durationDays: plan.days,
+    durationLabel: `${plan.days} Days`,
+    price: plan.priceInr,
+    originalPrice: plan.originalInr,
+    bonusCoins: plan.bonusCoins,
+    perDayLabel: plan.perDayLabel,
+    saveBadge: plan.saveBadge,
+    coinDiscountPercent: plan.coinDiscountPercent,
+    rechargeBonusPercent: plan.rechargeBonusPercent,
+    benefits: plan.benefits,
+    status: plan.status,
+    popular: plan.id === 'monthly',
+    icon: plan.id === 'weekly' ? 'bolt' : 'calendar',
+  }));
 }
 
 async function getPlanStats() {

@@ -14,7 +14,8 @@
         "rekognition:SearchFaces",
         "rekognition:DeleteFaces",
         "rekognition:ListFaces",
-        "rekognition:DetectFaces"
+        "rekognition:DetectFaces",
+        "rekognition:CompareFaces"
       ],
       "Resource": "*"
     }

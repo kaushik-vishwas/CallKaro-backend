@@ -47,8 +47,22 @@ async function getVipUser(req, res) {
   }
 }
 
+async function updateVipPlan(req, res) {
+  try {
+    const plan = await require('../services/vipPlans.service').updateVipPlan(
+      req.params.id,
+      req.body || {},
+    );
+    return ok(res, {plan}, 'VIP plan updated');
+  } catch (error) {
+    console.error('[admin.updateVipPlan]', error);
+    return fail(res, error.message || 'Failed to update VIP plan.', error.status || 500);
+  }
+}
+
 module.exports = {
   listVipPlans,
+  updateVipPlan,
   vipAnalytics,
   listVipUsers,
   getVipUser,

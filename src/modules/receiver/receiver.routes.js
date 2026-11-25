@@ -1,6 +1,7 @@
 const express = require('express');
 const receiverController = require('../../controllers/receiver.controller');
 const {receiverAuthRequired} = require('../../middleware/auth');
+const {uploadAudio, handleMulterError} = require('../../middleware/upload');
 
 const router = express.Router();
 
@@ -94,6 +95,12 @@ router.post(
 
 router.get('/onboard/:token', receiverController.getOnboarding);
 router.put('/onboard/:token', receiverController.saveOnboarding);
+router.post(
+  '/onboard/:token/audio-verify',
+  uploadAudio,
+  handleMulterError,
+  receiverController.verifyAudio,
+);
 router.post('/onboard/:token/submit', receiverController.submitOnboarding);
 router.post('/onboard/:token/retry', receiverController.retryOnboarding);
 

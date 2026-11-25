@@ -42,13 +42,16 @@ async function agentStats(req, res) {
 
 async function createAgent(req, res) {
   try {
-    const {name, email, phone, password, agentCode} = req.body || {};
+    const {name, email, phone, location, profileLimit, perMinuteCharge, password} =
+      req.body || {};
     const result = await adminAgentsService.createAgent({
       name,
       email,
       phone,
+      location,
+      profileLimit,
+      perMinuteCharge,
       password,
-      agentCode,
     });
     if (!result.ok) return fail(res, result.message, 400);
 

@@ -13,6 +13,9 @@ const adminDashboardController = require('../../controllers/adminDashboard.contr
 const adminWithdrawalsController = require('../../controllers/adminWithdrawals.controller');
 const adminComplianceController = require('../../controllers/adminCompliance.controller');
 const adminAnalyticsController = require('../../controllers/adminAnalytics.controller');
+const adminRechargePacksController = require('../../controllers/adminRechargePacks.controller');
+const adminAnnouncementsController = require('../../controllers/adminAnnouncements.controller');
+const adminCallRatesController = require('../../controllers/adminCallRates.controller');
 
 const router = express.Router();
 
@@ -56,6 +59,12 @@ router.get(
   '/dashboard',
   adminAuthRequired,
   adminDashboardController.getDashboard,
+);
+
+router.get(
+  '/dashboard/idle-receivers',
+  adminAuthRequired,
+  adminDashboardController.getIdleReceivers,
 );
 
 router.get('/agents/stats', adminAuthRequired, adminAgentsController.agentStats);
@@ -234,7 +243,51 @@ router.patch(
   adminSupportTicketsController.updateSupportTicketStatus,
 );
 
+router.get(
+  '/call-rates',
+  adminAuthRequired,
+  adminCallRatesController.listCallRates,
+);
+router.patch(
+  '/call-rates/:level',
+  adminAuthRequired,
+  adminCallRatesController.updateCallRate,
+);
+
+router.get(
+  '/recharge-packs',
+  adminAuthRequired,
+  adminRechargePacksController.listRechargePacks,
+);
+router.post(
+  '/recharge-packs',
+  adminAuthRequired,
+  adminRechargePacksController.createRechargePack,
+);
+router.patch(
+  '/recharge-packs/:id',
+  adminAuthRequired,
+  adminRechargePacksController.updateRechargePack,
+);
+router.delete(
+  '/recharge-packs/:id',
+  adminAuthRequired,
+  adminRechargePacksController.deleteRechargePack,
+);
+
+router.get(
+  '/announcements',
+  adminAuthRequired,
+  adminAnnouncementsController.listAnnouncements,
+);
+router.post(
+  '/announcements',
+  adminAuthRequired,
+  adminAnnouncementsController.sendAnnouncement,
+);
+
 router.get('/vip/plans', adminAuthRequired, adminVipController.listVipPlans);
+router.patch('/vip/plans/:id', adminAuthRequired, adminVipController.updateVipPlan);
 router.get(
   '/vip/analytics',
   adminAuthRequired,

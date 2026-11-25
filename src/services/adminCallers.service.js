@@ -232,8 +232,11 @@ async function listCallers({
   } else if (tabKey === 'blocked') {
     filter.isBlocked = true;
   } else if (tabKey === 'suspended') {
-    filter.isSuspended = true;
-    filter.isBlocked = {$ne: true};
+    // Suspended tab also holds callers blocked before the Blocked tab was removed.
+    filter.$and = [
+      ...(filter.$and || []),
+      {$or: [{isSuspended: true}, {isBlocked: true}]},
+    ];
   } else if (tabKey === 'active') {
     filter.isBlocked = {$ne: true};
     filter.isSuspended = {$ne: true};
@@ -494,11 +497,28 @@ async function updateCallerStatus(id, action, reasonText = '') {
     caller.isBlocked = false;
     caller.isSuspended = false;
     caller.moderationReason = '';
+  } else if (key === 'warn') {
+    // Soft warning — no status change; message goes to the Caller app.
+    if (!note) return {ok: false, message: 'Warning message is required.'};
+    if (note.length > 500) {
+      return {ok: false, message: 'Warning message must be 500 characters or fewer.'};
+    }
   } else {
     return {ok: false, message: 'Invalid action.'};
   }
 
-  await caller.save();
+  if (key !== 'warn') await caller.save();
+
+  try {
+    await require('./notification.service').notifyCallerAdminAction({
+      callerId: caller.id,
+      action: key === 'unblock' ? 'activate' : key,
+      reason: key === 'warn' ? note : key === 'activate' || key === 'unblock' ? '' : note,
+    });
+  } catch (err) {
+    console.error('[admin.caller.notify]', err?.message || err);
+  }
+
   return getCallerDetail(caller.id);
 }
 

@@ -42,6 +42,8 @@ const supportTicketSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    /** Set when a VIP subscriber opens the ticket; shown first to admins. */
+    priority: {type: Boolean, default: false, index: true},
     status: {
       type: String,
       enum: ['open', 'in_review', 'solved', 'closed'],

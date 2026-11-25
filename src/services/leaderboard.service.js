@@ -243,6 +243,11 @@ function vipProgress(receiver) {
  * Accumulate online / peak minutes when receiver goes offline.
  */
 async function accumulateOnlineSession(receiverDoc, endedAt = new Date()) {
+  // Close the dated session row (admin idle-time reporting).
+  await require('./receiverOnlineSession.service').trackOffline(
+    receiverDoc?.id,
+    endedAt,
+  );
   if (!receiverDoc?.onlineStartedAt) {
     return receiverDoc;
   }

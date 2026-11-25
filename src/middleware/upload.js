@@ -142,6 +142,25 @@ const uploadVideo = multer({
   fileFilter: videoFilter,
 }).single('file');
 
+const MAX_AUDIO_SIZE = Number(process.env.UPLOAD_MAX_AUDIO_MB || 10) * 1024 * 1024;
+
+function audioFilter(_req, file, cb) {
+  const type = String(file.mimetype || '').toLowerCase();
+  if (['audio/wav', 'audio/x-wav', 'audio/wave'].includes(type)) {
+    return cb(null, true);
+  }
+  cb(new Error('Audio must be a WAV recording.'));
+}
+
+/**
+ * Single audio upload for onboarding voice verification (field name = 'file', WAV only).
+ */
+const uploadAudio = multer({
+  storage: multer.memoryStorage(),
+  limits: {fileSize: MAX_AUDIO_SIZE},
+  fileFilter: audioFilter,
+}).single('file');
+
 function handleMulterError(err, _req, res, next) {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
@@ -172,5 +191,6 @@ module.exports = {
   uploadImages,
   uploadDocument,
   uploadVideo,
+  uploadAudio,
   handleMulterError,
 };

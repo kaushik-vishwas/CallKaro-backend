@@ -57,6 +57,29 @@ async function submitOnboarding(req, res) {
   }
 }
 
+async function verifyAudio(req, res) {
+  try {
+    if (!req.file) {
+      return fail(res, 'Record or upload your audio first.', 400);
+    }
+    const result = await receiverService.verifyOnboardingAudio(
+      req.params.token,
+      req.file.buffer,
+    );
+    if (!result.ok) return fail(res, result.message, result.status || 400);
+    return ok(
+      res,
+      {audioVerification: result.result},
+      result.result.status === 'passed'
+        ? 'Voice verified'
+        : 'Voice check completed',
+    );
+  } catch (error) {
+    console.error('[receiver.verifyAudio]', error);
+    return fail(res, 'Failed to check audio.', 500);
+  }
+}
+
 async function retryOnboarding(req, res) {
   try {
     const result = await receiverService.retryOnboarding(req.params.token);
@@ -535,6 +558,7 @@ module.exports = {
   getOnboarding,
   saveOnboarding,
   submitOnboarding,
+  verifyAudio,
   retryOnboarding,
   login,
   me,

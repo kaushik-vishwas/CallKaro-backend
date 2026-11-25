@@ -10,6 +10,7 @@ const {
   IndexFacesCommand,
   SearchFacesByImageCommand,
   DeleteFacesCommand,
+  CompareFacesCommand,
 } = require('@aws-sdk/client-rekognition');
 const {config} = require('../config');
 const storageService = require('./storage.service');
@@ -246,8 +247,131 @@ async function assertUniqueKycFace({receiver, imageUrl}) {
   }
 }
 
+const MAX_PROFILE_PHOTOS_TO_COMPARE = 5;
+
+/**
+ * The face in the KYC video must match at least one of the receiver's profile photos.
+ * Rejects if no profile photo matches, or if the KYC face cannot be read.
+ */
+async function assertFaceMatchesProfilePhotos({faceImageUrl, photos}) {
+  if (!isConfigured()) {
+    return {ok: true, skipped: true};
+  }
+
+  const targets = (Array.isArray(photos) ? photos : [])
+    .filter(Boolean)
+    .slice(0, MAX_PROFILE_PHOTOS_TO_COMPARE);
+
+  const mismatchMessage =
+    'The face in your verification video does not match your profile photos. Record a new video of yourself, and make sure your profile photos show you clearly.';
+
+  if (!faceImageUrl || targets.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      message:
+        'Could not capture a clear face from your verification video. Retake facing the camera.',
+    };
+  }
+
+  // A profile photo used as the "KYC face" would match itself. That means no real
+  // face frame came from the video, so reject.
+  const sourceKey = storageService.toStorageUrl(faceImageUrl);
+  if (targets.some(p => storageService.toStorageUrl(p) === sourceKey)) {
+    return {
+      ok: false,
+      status: 400,
+      message:
+        'Could not capture a clear face from your verification video. Retake facing the camera.',
+    };
+  }
+
+  let sourceBytes;
+  try {
+    sourceBytes = await storageService.getObjectBuffer(faceImageUrl);
+  } catch (error) {
+    console.error('[rekognition] profile match source read failed:', error.message || error);
+    return {
+      ok: false,
+      status: 400,
+      message:
+        'Could not read face image for verification. Retake the video and try again.',
+    };
+  }
+
+  const threshold = Math.min(
+    99,
+    Math.max(50, Number(config.rekognitionProfileMatchThreshold) || 80),
+  );
+  const rek = getClient();
+  let comparedAny = false;
+
+  try {
+    for (const photo of targets) {
+      let targetBytes;
+      try {
+        targetBytes = await storageService.getObjectBuffer(photo);
+      } catch {
+        continue;
+      }
+      if (!targetBytes || targetBytes.length < 100) continue;
+
+      try {
+        const result = await rek.send(
+          new CompareFacesCommand({
+            SourceImage: {Bytes: sourceBytes},
+            TargetImage: {Bytes: targetBytes},
+            SimilarityThreshold: threshold,
+            QualityFilter: 'AUTO',
+          }),
+        );
+        comparedAny = true;
+        if ((result.FaceMatches || []).length > 0) {
+          return {ok: true, matchedSimilarity: result.FaceMatches[0].Similarity};
+        }
+      } catch (error) {
+        // No detectable face in this profile photo: try the next one.
+        if (error?.name === 'InvalidParameterException') continue;
+        throw error;
+      }
+    }
+  } catch (error) {
+    const msg = String(error.message || error);
+    if (
+      error?.name === 'AccessDeniedException' ||
+      /not authorized|AccessDenied|is not authorized to perform: rekognition/i.test(msg)
+    ) {
+      return {
+        ok: false,
+        status: 503,
+        message:
+          'Face verification is not set up on the server yet (AWS Rekognition permission missing). Ask admin to enable it, then retry.',
+      };
+    }
+    console.error('[rekognition] assertFaceMatchesProfilePhotos:', msg);
+    return {
+      ok: false,
+      status: 503,
+      message:
+        'Face verification is temporarily unavailable. Please try again in a moment.',
+    };
+  }
+
+  if (!comparedAny) {
+    return {
+      ok: false,
+      status: 400,
+      message:
+        'None of your profile photos show a clear face. Upload clear photos of yourself and try again.',
+    };
+  }
+
+  return {ok: false, status: 400, message: mismatchMessage};
+}
+
 module.exports = {
   isConfigured,
   resolveFaceImageUrl,
   assertUniqueKycFace,
+  assertFaceMatchesProfilePhotos,
 };

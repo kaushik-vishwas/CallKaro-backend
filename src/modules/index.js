@@ -19,6 +19,12 @@ function createCallerCompatibilityRouter() {
   router.use(walletRoutes);
   // Explicit support mount (apps call /api/caller/support/*)
   router.use(callerSupportRoutes);
+  // Caller app install tracking (public; POST /api/caller/app-install)
+  router.use(require('./installs/installs.routes'));
+  // Call / payment failure reports (POST /api/caller/failures)
+  router.use(require('./failures/failures.routes'));
+  // App foreground sessions for DAU/WAU/MAU (POST /api/caller/sessions)
+  router.use(require('./sessions/sessions.routes'));
 
   return router;
 }

@@ -447,6 +447,52 @@ async function notifyReceiverAdminAction({
   });
 }
 
+/** Admin moderation notice to a caller (shown in the Caller app). */
+async function notifyCallerAdminAction({callerId, action, reason = ''}) {
+  if (!callerId || !action) {
+    return null;
+  }
+  const map = {
+    block: {
+      type: 'admin_blocked',
+      title: 'Account blocked',
+      body:
+        reason ||
+        'Your account was blocked by admin due to a policy issue. Contact support for help.',
+    },
+    suspend: {
+      type: 'admin_suspended',
+      title: 'Account suspended',
+      body:
+        reason ||
+        'Your account was suspended by admin. Contact support for help.',
+    },
+    warn: {
+      type: 'admin_warned',
+      title: 'Account warning',
+      body:
+        reason ||
+        'You received a warning from admin. Please follow Callkaro community guidelines.',
+    },
+    activate: {
+      type: 'admin_activated',
+      title: 'Account reactivated',
+      body: 'Your account is active again. Welcome back!',
+    },
+  };
+  const copy = map[action];
+  if (!copy) {
+    return null;
+  }
+  return createForCaller({
+    callerId,
+    type: copy.type,
+    title: copy.title,
+    body: copy.body,
+    data: {action, reason},
+  });
+}
+
 async function notifyReceiverLevelUp({receiverId, level}) {
   const next = Number(level) || 0;
   if (!receiverId || next < 2) {
@@ -491,6 +537,7 @@ module.exports = {
   notifyReceiverGift,
   notifyReceiverMissedCall,
   notifyReceiverAdminAction,
+  notifyCallerAdminAction,
   notifyReceiverLevelUp,
   notifyReceiverCallMilestone,
   publicNotification,

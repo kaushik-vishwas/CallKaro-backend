@@ -4,6 +4,9 @@ const Call = require('../models/Call');
 const Order = require('../models/Order');
 const Withdrawal = require('../models/Withdrawal');
 const UserReport = require('../models/UserReport');
+const {countPlayStoreInstalls} = require('./appInstall.service');
+const {getFailureSummary} = require('./failureEvent.service');
+const {getActiveUserMetrics} = require('./activeUsers.service');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_BUCKETS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
@@ -64,44 +67,44 @@ function relativeTime(date) {
   return `${days}d ago`;
 }
 
-function dayLabel(date) {
-  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(date).getDay()];
-}
-
 function hourBucket(date) {
-  const h = new Date(date).getHours();
-  const snapped = Math.floor(h / 2) * 2;
-  return snapped;
+  // Hour-of-day in IST, snapped to 2h buckets.
+  const ms = new Date(date).getTime() + 330 * 60 * 1000;
+  const h = Math.floor((ms % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
+  return Math.floor(h / 2) * 2;
 }
 
-async function distinctActiveCallers(since) {
-  const [fromPresence, fromCalls, fromOrders] = await Promise.all([
-    Caller.distinct('id', {
-      $or: [
-        {chatLastSeenAt: {$gte: since}},
-        {updatedAt: {$gte: since}},
-      ],
-    }),
-    Call.distinct('callerId', {
-      createdAt: {$gte: since},
-    }),
-    Order.distinct('userId', {
-      ...realPaidOrderFilter(),
-      $or: [{paidAt: {$gte: since}}, {createdAt: {$gte: since}}],
-    }),
-  ]);
-  return new Set([...fromPresence, ...fromCalls, ...fromOrders]).size;
+// Dashboard ranges are calendar-day based in IST: "Today" starts at IST
+// midnight, "Last 7 Days" = today + previous 6 days, etc.
+const TZ = 'Asia/Kolkata';
+const TZ_OFFSET_MS = 330 * 60 * 1000;
+const ALLOWED_RANGES = [1, 7, 30, 90];
+
+function normalizeRange(value, fallback = 7) {
+  const n = Number(value);
+  return ALLOWED_RANGES.includes(n) ? n : fallback;
+}
+
+function istDayStart(ts = Date.now()) {
+  const shifted = ts + TZ_OFFSET_MS;
+  return shifted - (shifted % DAY_MS) - TZ_OFFSET_MS;
+}
+
+function rangeStart(days) {
+  return new Date(istDayStart() - (days - 1) * DAY_MS);
+}
+
+function paidInRange(since) {
+  return realPaidOrderFilter({
+    $or: [{paidAt: {$gte: since}}, {paidAt: null, createdAt: {$gte: since}}],
+  });
 }
 
 async function buildRevenueSeries(days = 7) {
-  const since = new Date(Date.now() - days * DAY_MS);
+  const since = rangeStart(days);
+  const hourly = days === 1;
   const rows = await Order.aggregate([
-    {
-      $match: {
-        ...realPaidOrderFilter(),
-        $or: [{paidAt: {$gte: since}}, {createdAt: {$gte: since}}],
-      },
-    },
+    {$match: paidInRange(since)},
     {
       $project: {
         amount: {$ifNull: ['$amount', 0]},
@@ -111,26 +114,41 @@ async function buildRevenueSeries(days = 7) {
     {
       $group: {
         _id: {
-          $dateToString: {format: '%Y-%m-%d', date: '$when'},
+          $dateToString: {
+            format: hourly ? '%H' : '%Y-%m-%d',
+            date: '$when',
+            timezone: TZ,
+          },
         },
         total: {$sum: '$amount'},
       },
     },
-    {$sort: {_id: 1}},
   ]);
 
-  const byDay = new Map(rows.map(r => [r._id, Number(r.total) || 0]));
+  const byKey = new Map(rows.map(r => [r._id, Number(r.total) || 0]));
   const series = [];
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    series.push({
-      day: dayLabel(d),
-      date: key,
-      value: byDay.get(key) || 0,
-    });
+
+  if (hourly) {
+    for (let h = 0; h < 24; h += 1) {
+      const key = String(h).padStart(2, '0');
+      series.push({day: `${h}h`, date: key, value: byKey.get(key) || 0});
+    }
+    return series;
+  }
+
+  for (let i = 0; i < days; i += 1) {
+    // Midday of each IST day so the label math never straddles midnight.
+    const d = new Date(since.getTime() + i * DAY_MS + 12 * 60 * 60 * 1000);
+    const key = d.toLocaleDateString('en-CA', {timeZone: TZ});
+    const label =
+      days <= 7
+        ? d.toLocaleDateString('en-US', {timeZone: TZ, weekday: 'short'})
+        : d.toLocaleDateString('en-IN', {
+            timeZone: TZ,
+            day: 'numeric',
+            month: 'short',
+          });
+    series.push({day: label, date: key, value: byKey.get(key) || 0});
   }
   return series;
 }
@@ -248,8 +266,8 @@ async function buildActivityFeed(limit = 10) {
     .map(({at, ...rest}) => rest);
 }
 
-async function buildIdealTime(days = 30) {
-  const since = new Date(Date.now() - days * DAY_MS);
+async function buildIdealTime(days = 7) {
+  const since = rangeStart(days);
   const calls = await Call.find({
     createdAt: {$gte: since},
     durationSeconds: {$gt: 0},
@@ -320,61 +338,94 @@ async function buildIdealTime(days = 30) {
 }
 
 /**
- * Enterprise dashboard overview — all live Mongo aggregates.
- * @param {{rangeDays?: number}} opts
+ * Dashboard overview — all live Mongo aggregates. Each section has its own
+ * range so the admin UI can filter them independently.
+ * @param {{
+ *   kpiDays?: number, revenueDays?: number, idleDays?: number,
+ *   sections?: string[]
+ * }} opts
  */
-async function getDashboardOverview({rangeDays = 30} = {}) {
-  const days = Math.min(90, Math.max(1, Number(rangeDays) || 30));
-  const now = Date.now();
-  const since1d = new Date(now - DAY_MS);
-  const since7d = new Date(now - 7 * DAY_MS);
-  const since30d = new Date(now - 30 * DAY_MS);
-  const sinceRange = new Date(now - days * DAY_MS);
+async function getDashboardOverview({
+  kpiDays = 7,
+  revenueDays = 7,
+  idleDays = 7,
+  sections = ['kpis', 'revenue', 'idle', 'activity'],
+} = {}) {
+  const want = new Set(sections);
+  const ranges = {
+    kpiDays: normalizeRange(kpiDays),
+    revenueDays: normalizeRange(revenueDays),
+    idleDays: normalizeRange(idleDays),
+  };
+
+  const [kpis, revenueSeries, activityFeed, idle] = await Promise.all([
+    want.has('kpis') ? buildKpis(ranges.kpiDays) : null,
+    want.has('revenue') ? buildRevenueSeries(ranges.revenueDays) : null,
+    want.has('activity') ? buildActivityFeed(10) : null,
+    want.has('idle') ? buildIdle(ranges.idleDays) : null,
+  ]);
+
+  return {
+    ...ranges,
+    generatedAt: new Date().toISOString(),
+    ...(kpis || {}),
+    ...(revenueSeries ? {revenueSeries} : {}),
+    ...(activityFeed ? {activityFeed} : {}),
+    ...(idle || {}),
+  };
+}
+
+async function buildIdle(days) {
+  const idealTime = await buildIdealTime(days);
+  const receiverMax = Math.max(
+    1,
+    ...idealTime.receiverActivity.map(b => b.online),
+  );
+  const callerMax = Math.max(1, ...idealTime.callerActivity.map(b => b.online));
+  return {
+    receiverActivity: idealTime.receiverActivity,
+    callerActivity: idealTime.callerActivity,
+    receiverMaxY: Math.ceil(receiverMax),
+    callerMaxY: Number(Math.max(0.5, callerMax).toFixed(1)),
+  };
+}
+
+/**
+ * KPI cards. Range-scoped: Downloads, New Users, New Receivers, Revenue,
+ * Withdrawals. Point-in-time (unaffected by range): DAU/WAU/MAU,
+ * Active Calls, Pending Verif.
+ */
+async function buildKpis(days) {
+  const since = rangeStart(days);
 
   const [
-    totalCallers,
-    totalReceivers,
+    newCallers,
+    newReceivers,
     activeCalls,
     pendingVerifications,
-    dau,
-    wau,
-    mau,
+    activeUsers,
     revenueAgg,
-    revenuePrevAgg,
     withdrawalsAgg,
-    revenueSeries,
-    activityFeed,
-    idealTime,
+    playInstallsTotal,
+    playInstallsRange,
+    failures,
   ] = await Promise.all([
-    Caller.countDocuments({}),
-    Receiver.countDocuments({}),
+    Caller.countDocuments({createdAt: {$gte: since}}),
+    Receiver.countDocuments({createdAt: {$gte: since}}),
     Call.countDocuments({
       status: {$in: ['ringing', 'accepted', 'connected']},
     }),
-    Receiver.countDocuments({status: 'pending_review'}),
-    distinctActiveCallers(since1d),
-    distinctActiveCallers(since7d),
-    distinctActiveCallers(since30d),
+    Receiver.countDocuments({status: 'agent_approved'}),
+    getActiveUserMetrics(days),
     Order.aggregate([
-      {$match: realPaidOrderFilter()},
-      {$group: {_id: null, total: {$sum: {$ifNull: ['$amount', 0]}}}},
-    ]),
-    Order.aggregate([
-      {
-        $match: {
-          ...realPaidOrderFilter(),
-          $or: [
-            {paidAt: {$gte: sinceRange}},
-            {createdAt: {$gte: sinceRange}},
-          ],
-        },
-      },
+      {$match: paidInRange(since)},
       {$group: {_id: null, total: {$sum: {$ifNull: ['$amount', 0]}}}},
     ]),
     Withdrawal.aggregate([
       {
         $match: {
           status: {$in: ['paid', 'pending_review', 'approved']},
+          createdAt: {$gte: since},
         },
       },
       {
@@ -389,33 +440,59 @@ async function getDashboardOverview({rangeDays = 30} = {}) {
         },
       },
     ]),
-    buildRevenueSeries(7),
-    buildActivityFeed(10),
-    buildIdealTime(days),
+    countPlayStoreInstalls(),
+    countPlayStoreInstalls(since),
+    getFailureSummary(since),
   ]);
 
-  const totalRevenue = Number(revenueAgg?.[0]?.total) || 0;
-  const rangeRevenue = Number(revenuePrevAgg?.[0]?.total) || 0;
+  const rangeRevenue = Number(revenueAgg?.[0]?.total) || 0;
   const withdrawalsTotal = Number(withdrawalsAgg?.[0]?.total) || 0;
   const withdrawalsPaid = Number(withdrawalsAgg?.[0]?.paid) || 0;
 
-  // Downloads: no install tracker yet — use caller installs with floor of 100
-  // as requested baseline until store analytics are wired.
-  const downloads = Math.max(100, totalCallers);
+  // Downloads: first-time Caller app installs from Google Play, one per
+  // device (see appInstall.service). Receiver APK installs never count.
+  const downloads = playInstallsTotal;
+  const {dau, wau, mau} = activeUsers;
+  const rangeHint = days === 1 ? 'today' : `in last ${days} days`;
 
   const kpisTop = [
-    {id: 'downloads', label: 'Downloads', value: formatCompact(downloads)},
-    {id: 'dau', label: 'DAU', value: formatCompact(dau)},
-    {id: 'wau', label: 'WAU', value: formatCompact(wau)},
-    {id: 'mau', label: 'MAU', value: formatCompact(mau)},
-    {id: 'users', label: 'Total Users', value: formatCompact(totalCallers)},
+    {
+      id: 'downloads',
+      label: 'Downloads (Play Store)',
+      value: formatCompact(downloads),
+      hint: `+${formatCompact(playInstallsRange)} ${rangeHint}`,
+      trend: playInstallsRange > 0 ? 'up' : undefined,
+    },
+    {
+      id: 'dau',
+      label: 'DAU',
+      value: formatCompact(dau),
+      hint: activeUsers.averaged ? '90-day average' : 'Active today (≥ 60s)',
+    },
+    {
+      id: 'wau',
+      label: 'WAU',
+      value: formatCompact(wau),
+      hint: activeUsers.averaged
+        ? '90-day average'
+        : '≥ 5 active days in last 7',
+    },
+    {
+      id: 'mau',
+      label: 'MAU',
+      value: formatCompact(mau),
+      hint: activeUsers.averaged
+        ? '90-day average'
+        : 'Active in ≥ 2 weeks of last 30',
+    },
+    {id: 'users', label: 'New Users', value: formatCompact(newCallers)},
   ];
 
   const kpisBottom = [
     {
       id: 'receivers',
-      label: 'Receivers',
-      value: formatCompact(totalReceivers),
+      label: 'New Receivers',
+      value: formatCompact(newReceivers),
     },
     {
       id: 'calls',
@@ -430,7 +507,7 @@ async function getDashboardOverview({rangeDays = 30} = {}) {
     {
       id: 'revenue',
       label: 'Revenue',
-      value: formatInrCompact(totalRevenue),
+      value: formatInrCompact(rangeRevenue),
       trend: rangeRevenue > 0 ? 'up' : undefined,
     },
     {
@@ -438,42 +515,209 @@ async function getDashboardOverview({rangeDays = 30} = {}) {
       label: 'Withdrawals',
       value: formatInrCompact(withdrawalsTotal),
     },
+    {
+      id: 'call_failure',
+      label: 'Call Failure',
+      value: formatCompact(failures.call.total),
+      breakdown: [
+        {id: 'network', label: 'Network Failure', value: failures.call.network},
+        {id: 'api', label: 'API Failure', value: failures.call.api},
+        {
+          id: 'connection',
+          label: 'Connection Failure',
+          value: failures.call.connection,
+        },
+      ],
+    },
+    {
+      id: 'payment_failure',
+      label: 'Payment Failure',
+      value: formatCompact(failures.payment.total),
+      breakdown: [
+        {
+          id: 'network',
+          label: 'Network Failure',
+          value: failures.payment.network,
+        },
+        {id: 'api', label: 'API Failure', value: failures.payment.api},
+        {
+          id: 'gateway',
+          label: 'Gateway Failure',
+          value: failures.payment.gateway,
+        },
+      ],
+    },
   ];
 
-  const receiverMax = Math.max(
-    1,
-    ...idealTime.receiverActivity.map(b => b.online),
-  );
-  const callerMax = Math.max(1, ...idealTime.callerActivity.map(b => b.online));
-
   return {
-    rangeDays: days,
-    generatedAt: new Date().toISOString(),
     kpisTop,
     kpisBottom,
     raw: {
       downloads,
+      downloadsInRange: playInstallsRange,
       dau,
       wau,
       mau,
-      totalCallers,
-      totalReceivers,
+      newCallers,
+      newReceivers,
       activeCalls,
       pendingVerifications,
-      totalRevenue,
       rangeRevenue,
       withdrawalsTotal,
       withdrawalsPaid,
     },
-    revenueSeries,
-    activityFeed,
-    receiverActivity: idealTime.receiverActivity,
-    callerActivity: idealTime.callerActivity,
-    receiverMaxY: Math.ceil(receiverMax),
-    callerMaxY: Number(Math.max(0.5, callerMax).toFixed(1)),
+  };
+}
+
+/**
+ * Idle receivers for the dashboard range: idle = time online − time on
+ * connected calls, both clipped to [range start, now]. Most idle first.
+ */
+async function getIdleReceivers({days = 7, page = 1, limit = 10} = {}) {
+  const ReceiverOnlineSession = require('../models/ReceiverOnlineSession');
+  const rangeDays = normalizeRange(days);
+  const pageSize = Math.min(50, Math.max(1, Number(limit) || 10));
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const since = rangeStart(rangeDays);
+
+  const overlapSeconds = (startExpr, endExpr) => ({
+    $divide: [
+      {
+        $subtract: [
+          {$min: [endExpr, nowDate]},
+          {$max: [startExpr, since]},
+        ],
+      },
+      1000,
+    ],
+  });
+
+  const [sessionRows, openIds, callRows] = await Promise.all([
+    ReceiverOnlineSession.aggregate([
+      {
+        $match: {
+          startedAt: {$lt: nowDate},
+          $or: [{endedAt: null}, {endedAt: {$gt: since}}],
+        },
+      },
+      {
+        $project: {
+          receiverId: 1,
+          secs: overlapSeconds('$startedAt', {$ifNull: ['$endedAt', nowDate]}),
+        },
+      },
+      {$match: {secs: {$gt: 0}}},
+      {$group: {_id: '$receiverId', online: {$sum: '$secs'}}},
+    ]),
+    ReceiverOnlineSession.distinct('receiverId', {endedAt: null}),
+    Call.aggregate([
+      {
+        $match: {
+          connectedAt: {$ne: null, $lt: nowDate},
+          $or: [
+            {endedAt: {$gt: since}},
+            {endedAt: null, status: 'connected'},
+          ],
+        },
+      },
+      {
+        $project: {
+          receiverId: 1,
+          secs: overlapSeconds('$connectedAt', {$ifNull: ['$endedAt', nowDate]}),
+        },
+      },
+      {$match: {secs: {$gt: 0}}},
+      {$group: {_id: '$receiverId', onCall: {$sum: '$secs'}}},
+    ]),
+  ]);
+
+  const online = new Map(sessionRows.map(r => [r._id, r.online]));
+
+  // Receivers who went online before session tracking shipped have no open
+  // row yet — count their current stretch from onlineStartedAt.
+  const legacyOnline = await Receiver.find({
+    isOnline: true,
+    onlineStartedAt: {$ne: null, $lt: nowDate},
+    id: {$nin: openIds},
+  })
+    .select('id onlineStartedAt')
+    .lean();
+  for (const r of legacyOnline) {
+    const start = Math.max(new Date(r.onlineStartedAt).getTime(), since.getTime());
+    const secs = (now - start) / 1000;
+    if (secs > 0) online.set(r.id, (online.get(r.id) || 0) + secs);
+  }
+
+  const onCall = new Map(callRows.map(r => [r._id, r.onCall]));
+
+  // Every active receiver is listed (0 idle when they weren't online), plus
+  // anyone else who has online time in the range (e.g. suspended since).
+  const activeIds = await Receiver.distinct('id', {status: 'active'});
+  const candidateIds = new Set([...activeIds, ...online.keys()]);
+
+  const rows = [];
+  for (const receiverId of candidateIds) {
+    const onlineSecs = online.get(receiverId) || 0;
+    const callSecs = Math.min(onlineSecs, onCall.get(receiverId) || 0);
+    const idleSecs = onlineSecs - callSecs;
+    rows.push({receiverId, onlineSecs, callSecs, idleSecs});
+  }
+  // Most idle first; ties by online time, then id for a stable page order.
+  rows.sort(
+    (a, b) =>
+      b.idleSecs - a.idleSecs ||
+      b.onlineSecs - a.onlineSecs ||
+      a.receiverId.localeCompare(b.receiverId),
+  );
+
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(totalPages, Math.max(1, Number(page) || 1));
+  const slice = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  const profiles = await Receiver.find({id: {$in: slice.map(r => r.receiverId)}})
+    .select('id name age level photos isOnline status')
+    .lean();
+  const byId = new Map(profiles.map(p => [p.id, p]));
+  const minutes = secs => Math.round(secs / 60);
+  // Photos are stored as S3 keys/URLs — sign them like the receivers list.
+  const firstPhotos = slice.map(r => {
+    const photos = byId.get(r.receiverId)?.photos;
+    return Array.isArray(photos) && photos[0] ? photos[0] : '';
+  });
+  const avatarUrls = await require('./storage.service')
+    .mapAccessUrls(firstPhotos)
+    .catch(() => firstPhotos);
+
+  return {
+    rangeDays,
+    page: currentPage,
+    pageSize,
+    total,
+    totalPages,
+    receivers: slice.map((r, i) => {
+      const p = byId.get(r.receiverId) || {};
+      return {
+        rank: (currentPage - 1) * pageSize + i + 1,
+        id: r.receiverId,
+        name: p.name || 'Receiver',
+        age: p.age ?? null,
+        level: p.level ?? null,
+        avatarUrl: (firstPhotos[i] && avatarUrls[i]) || '',
+        isOnline: Boolean(p.isOnline),
+        status: p.status || null,
+        onlineMinutes: minutes(r.onlineSecs),
+        callMinutes: minutes(r.callSecs),
+        idleMinutes: minutes(r.idleSecs),
+        utilizationPct:
+          r.onlineSecs > 0 ? Math.round((r.callSecs / r.onlineSecs) * 100) : 0,
+      };
+    }),
   };
 }
 
 module.exports = {
   getDashboardOverview,
+  getIdleReceivers,
 };

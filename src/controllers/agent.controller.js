@@ -27,6 +27,16 @@ async function login(req, res) {
   }
 }
 
+async function callRates(req, res) {
+  try {
+    const rates = await require('../services/callRates.service').listCallRates();
+    return ok(res, {rates}, 'Call rates fetched');
+  } catch (error) {
+    console.error('[agent.callRates]', error);
+    return fail(res, 'Failed to fetch call rates.', 500);
+  }
+}
+
 async function me(req, res) {
   try {
     const agent = await agentService.findAgentById(req.auth.agentId);
@@ -57,26 +67,14 @@ async function updateProfile(req, res) {
   }
 }
 
-async function updatePassword(req, res) {
-  try {
-    const {currentPassword, newPassword} = req.body || {};
-    if (!currentPassword || !newPassword) {
-      return fail(res, 'currentPassword and newPassword are required.');
-    }
-    if (String(newPassword).length < 6) {
-      return fail(res, 'New password must be at least 6 characters.');
-    }
-    const result = await agentService.updatePassword(
-      req.auth.agentId,
-      currentPassword,
-      newPassword,
-    );
-    if (!result.ok) return fail(res, result.message, 400);
-    return ok(res, {}, 'Password updated');
-  } catch (error) {
-    console.error('[agent.updatePassword]', error);
-    return fail(res, 'Failed to update password.', 500);
-  }
+// Agents can't change their own password — only an admin can set or
+// reset it (Admin → Agents → profile → Reset password).
+async function updatePassword(_req, res) {
+  return fail(
+    res,
+    'Your password is managed by the admin. Contact the admin to reset it.',
+    403,
+  );
 }
 
 async function createReceiver(req, res) {
@@ -193,6 +191,40 @@ async function listCredentials(req, res) {
   }
 }
 
+async function approveReceiver(req, res) {
+  try {
+    const result = await agentService.approveByAgent(req.auth.agentId, req.params.id);
+    if (!result.ok) return fail(res, result.message, result.status || 400);
+    return ok(
+      res,
+      {receiver: await agentService.publicReceiverProfile(result.receiver)},
+      'Approved. Waiting for admin approval.',
+    );
+  } catch (error) {
+    console.error('[agent.approveReceiver]', error);
+    return fail(res, 'Failed to approve receiver.', 500);
+  }
+}
+
+async function rejectReceiver(req, res) {
+  try {
+    const result = await agentService.rejectByAgent(
+      req.auth.agentId,
+      req.params.id,
+      req.body?.reason,
+    );
+    if (!result.ok) return fail(res, result.message, result.status || 400);
+    return ok(
+      res,
+      {receiver: await agentService.publicReceiverProfile(result.receiver)},
+      'Receiver rejected',
+    );
+  } catch (error) {
+    console.error('[agent.rejectReceiver]', error);
+    return fail(res, 'Failed to reject receiver.', 500);
+  }
+}
+
 async function submitForReview(req, res) {
   try {
     const result = await agentService.submitForReview(
@@ -233,6 +265,7 @@ async function updateProxyProfile(req, res) {
 
 module.exports = {
   login,
+  callRates,
   me,
   updateProfile,
   updatePassword,
@@ -245,5 +278,7 @@ module.exports = {
   getCredentials,
   listCredentials,
   submitForReview,
+  approveReceiver,
+  rejectReceiver,
   updateProxyProfile,
 };

@@ -22,6 +22,27 @@ function listLanIpv4() {
 
 async function start() {
   await connectMongo();
+  await require('./services/adminRechargePacks.service').seedDefaultPacks();
+  const callRates = require('./services/callRates.service');
+  await callRates.seedCallRates();
+  await callRates.refreshCallRates();
+  // Keep other instances in sync with admin edits.
+  setInterval(() => {
+    callRates.refreshCallRates().catch(() => undefined);
+  }, 60_000).unref();
+  const vipPlans = require('./services/vipPlans.service');
+  await vipPlans.seedVipPlans();
+  await vipPlans.refreshVipPlans();
+  setInterval(() => {
+    vipPlans.refreshVipPlans().catch(() => undefined);
+  }, 60_000).unref();
+  // Subscription "ending soon" / "expired" notices for callers.
+  const vipExpiry = require('./services/vipExpiryNotifications.service');
+  setInterval(() => {
+    vipExpiry.runVipExpiryNotices().catch(err =>
+      console.error('[vipExpiryNotices]', err?.message || err),
+    );
+  }, 10 * 60_000).unref();
   await ensureDemoAdmin();
   try {
     const earningsService = require('./services/earnings.service');
@@ -37,6 +58,7 @@ async function start() {
   // 0.0.0.0 = accept connections from every LAN device (phones, tablets, etc.)
   const host = config.host || '0.0.0.0';
   server.listen(config.port, host, () => {
+    require('./services/receiverPresenceSweep.service').start();
     const lan = listLanIpv4();
     console.log('');
     console.log('Callkaro backend running (MongoDB)');
