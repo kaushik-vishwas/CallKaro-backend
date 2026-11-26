@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#FEF9C3"/>
+      <stop offset="100%" stop-color="#FCD34D"/>
+    </radialGradient>
+    <linearGradient id="wine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="40" fill="url(#bg)"/>
+  <!-- left flute -->
+  <path d="M60 60 L104 60 Q104 124 82 140 Q60 124 60 60 Z" fill="#FFFFFF" opacity="0.7"/>
+  <path d="M64 92 L100 92 Q98 124 82 136 Q66 124 64 92 Z" fill="url(#wine)"/>
+  <rect x="78" y="138" width="8" height="58" fill="#CBD5E1"/>
+  <rect x="62" y="194" width="40" height="8" rx="4" fill="#CBD5E1"/>
+  <!-- right flute -->
+  <path d="M152 60 L196 60 Q196 124 174 140 Q152 124 152 60 Z" fill="#FFFFFF" opacity="0.7"/>
+  <path d="M156 92 L192 92 Q190 124 174 136 Q158 124 156 92 Z" fill="url(#wine)"/>
+  <rect x="170" y="138" width="8" height="58" fill="#CBD5E1"/>
+  <rect x="154" y="194" width="40" height="8" rx="4" fill="#CBD5E1"/>
+  <!-- bubbles -->
+  <circle cx="82" cy="108" r="4" fill="#FFFFFF"/>
+  <circle cx="90" cy="82" r="3" fill="#FFFFFF"/>
+  <circle cx="174" cy="112" r="4" fill="#FFFFFF"/>
+  <circle cx="182" cy="84" r="3" fill="#FFFFFF"/>
+  <!-- sparkles -->
+  <path d="M128 36 L132 46 L142 50 L132 54 L128 64 L124 54 L114 50 L124 46 Z" fill="#F97316"/>
+  <path d="M212 40 L214 46 L220 48 L214 50 L212 56 L210 50 L204 48 L210 46 Z" fill="#F97316"/>
+</svg>

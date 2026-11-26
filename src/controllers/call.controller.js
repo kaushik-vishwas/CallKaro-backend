@@ -162,7 +162,7 @@ async function active(req, res) {
 
 async function giftCatalog(req, res) {
   try {
-    const catalog = callService.listGiftCatalog();
+    const catalog = await callService.listGiftCatalog();
     return ok(res, catalog, 'Gift catalog loaded');
   } catch (error) {
     return fail(res, error.message || 'Failed to load gifts.', 500);
@@ -174,7 +174,7 @@ async function sendGift(req, res) {
     const result = await callService.sendGift(
       req.auth,
       req.params.id,
-      req.body?.giftId,
+      req.body || {},
     );
     if (result?.call) {
       result.call = withMediaCredentials(result.call, req.auth);

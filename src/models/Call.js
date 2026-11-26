@@ -62,6 +62,7 @@ const callSchema = new mongoose.Schema(
     coinsCharged: {type: Number, default: 0},
     welcomeMinutesUsed: {type: Number, default: 0},
     rewardCoinsUsed: {type: Number, default: 0},
+    promoCoinsUsed: {type: Number, default: 0},
     walletCoinsUsed: {type: Number, default: 0},
     giftsCoinsCharged: {type: Number, default: 0},
     /** Internal coin units credited to receiver (800/min share). */
@@ -75,8 +76,12 @@ const callSchema = new mongoose.Schema(
           giftId: {type: String, required: true},
           name: {type: String, required: true},
           emoji: {type: String, default: '🎁'},
-          category: {type: String, default: 'Flowers'},
+          category: {type: String, default: 'Basic'},
           coins: {type: Number, required: true, min: 1},
+          /** Total coins for this line (unitCoins x quantity). */
+          quantity: {type: Number, default: 1, min: 1},
+          unitCoins: {type: Number, default: 0},
+          transactionId: {type: String, default: null},
           sentAt: {type: Date, default: Date.now},
         },
       ],

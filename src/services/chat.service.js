@@ -430,8 +430,10 @@ async function sendMessage(auth, conversationId, text) {
     );
 
     if (!isVip && cost > 0) {
+      // Promo (campaign) coins are spent before purchased coins.
+      const promo = Number(caller.promoCoins || 0);
       const wallet = Number(caller.coins || 0);
-      if (wallet < cost) {
+      if (promo + wallet < cost) {
         const err = new Error(
           'Not enough coins to send a message. Recharge or upgrade to VIP for free chat.',
         );
@@ -439,7 +441,9 @@ async function sendMessage(auth, conversationId, text) {
         throw err;
       }
 
-      caller.coins = wallet - cost;
+      const fromPromo = Math.min(promo, cost);
+      caller.promoCoins = promo - fromPromo;
+      caller.coins = wallet - (cost - fromPromo);
       await caller.save();
       coinsCharged = cost;
 
@@ -468,6 +472,7 @@ async function sendMessage(auth, conversationId, text) {
 
     callerBalance = {
       coins: Number(caller.coins || 0),
+      promoCoins: Number(caller.promoCoins || 0),
       rewardCoins: Number(caller.rewardCoins || 0),
       isVip,
     };

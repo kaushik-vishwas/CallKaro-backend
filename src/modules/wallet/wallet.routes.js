@@ -1,8 +1,16 @@
 const express = require('express');
 const callerController = require('../../controllers/caller.controller');
+const rewardCampaignController = require('../../controllers/rewardCampaign.controller');
 const {authRequired} = require('../../middleware/auth');
 
 const router = express.Router();
+
+router.get('/campaigns', authRequired, rewardCampaignController.callerCampaigns);
+router.post(
+  '/campaigns/:id/claim',
+  authRequired,
+  rewardCampaignController.claimCallerCampaign,
+);
 
 router.get('/daily-reward-status', authRequired, callerController.dailyRewardStatus);
 router.post('/claim-daily-reward', authRequired, callerController.claimDailyReward);

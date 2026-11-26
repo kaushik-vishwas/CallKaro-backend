@@ -3,7 +3,9 @@ const Caller = require('../models/Caller');
 const Receiver = require('../models/Receiver');
 const {config} = require('../config');
 const {getIo} = require('../realtime/io');
-const {GIFT_CATALOG, GIFT_CATEGORIES, getGiftById} = require('../constants/gifts');
+const GiftTransaction = require('../models/GiftTransaction');
+const giftService = require('./gift.service');
+const {GIFT_CATEGORIES} = require('../models/Gift');
 
 const RING_TIMEOUT_MS = 45_000;
 /** Connected calls with no heartbeat for this long are treated as abandoned. */
@@ -50,14 +52,16 @@ function receiverSharePerMinute(receiverLevel) {
 function remainingMinutesForCaller(caller, coinRate) {
   const rate = Math.max(1, Number(coinRate) || BASE_COIN_RATE());
   const welcome = Number(caller?.welcomeTalkMinutes || 0);
-  const coins =
-    Number(caller?.rewardCoins || 0) + Number(caller?.coins || 0);
+  const coins = availableCoinsForCaller(caller);
   return welcome + Math.floor(coins / rate);
 }
 
+/** Spendable coins across promo (campaign), daily reward and purchased balances. */
 function availableCoinsForCaller(caller) {
   return (
-    Number(caller?.rewardCoins || 0) + Number(caller?.coins || 0)
+    Number(caller?.promoCoins || 0) +
+    Number(caller?.rewardCoins || 0) +
+    Number(caller?.coins || 0)
   );
 }
 
@@ -459,6 +463,10 @@ async function assertCanAffordMinute(caller, coinRate) {
   if (welcome > 0) {
     return {ok: true, source: 'welcome'};
   }
+  // Order: promo coins, then daily reward coins, then purchased wallet coins.
+  if (Number(caller.promoCoins || 0) >= coinRate) {
+    return {ok: true, source: 'promo'};
+  }
   const reward = Number(caller.rewardCoins || 0);
   if (reward >= coinRate) {
     return {ok: true, source: 'reward'};
@@ -480,6 +488,15 @@ function chargeOneMinute(caller, coinRate, call) {
     call.welcomeMinutesUsed = (call.welcomeMinutesUsed || 0) + 1;
     call.billedMinutes = (call.billedMinutes || 0) + 1;
     return {ok: true, source: 'welcome', exhausted: caller.welcomeTalkMinutes <= 0};
+  }
+
+  const promo = Number(caller.promoCoins || 0);
+  if (promo >= coinRate) {
+    caller.promoCoins = promo - coinRate;
+    call.promoCoinsUsed = (call.promoCoinsUsed || 0) + coinRate;
+    call.coinsCharged = (call.coinsCharged || 0) + coinRate;
+    call.billedMinutes = (call.billedMinutes || 0) + 1;
+    return {ok: true, source: 'promo'};
   }
 
   const reward = Number(caller.rewardCoins || 0);
@@ -1339,20 +1356,51 @@ async function getActive(auth) {
   return call ? attachCallerBalance(call) : null;
 }
 
-function listGiftCatalog() {
+async function listGiftCatalog() {
+  const gifts = await giftService.listActiveGifts();
   return {
     categories: GIFT_CATEGORIES,
-    gifts: GIFT_CATALOG,
+    gifts,
   };
 }
 
-async function sendGift(auth, callId, giftId) {
+async function replayGift(transaction) {
+  const call = await Call.findOne({id: transaction.callId});
+  const payload = call ? await attachCallerBalance(call) : null;
+  return {
+    call: payload,
+    gift: (call?.gifts || []).find(g => g.transactionId === transaction.id) || null,
+    transaction: giftService.toTransactionItem(transaction),
+    replayed: true,
+  };
+}
+
+/**
+ * Send one gift line (gift × quantity) during a connected call.
+ * body: {giftId, quantity?, idempotencyKey?}
+ * A repeated idempotencyKey from the same caller returns the original send and charges nothing.
+ */
+async function sendGift(auth, callId, body = {}) {
   if (auth.role !== 'caller') {
     const err = new Error('Only callers can send gifts.');
     err.statusCode = 403;
     throw err;
   }
-  const gift = getGiftById(giftId);
+
+  const quantity = giftService.normalizeQuantity(body.quantity);
+  const idempotencyKey = body.idempotencyKey
+    ? String(body.idempotencyKey).trim().slice(0, 100)
+    : null;
+
+  if (idempotencyKey) {
+    const existing = await GiftTransaction.findOne({
+      callerId: auth.userId,
+      idempotencyKey,
+    }).lean();
+    if (existing) return replayGift(existing);
+  }
+
+  const gift = await giftService.findActiveGift(body.giftId);
   if (!gift) {
     const err = new Error('Gift not found.');
     err.statusCode = 404;
@@ -1371,105 +1419,126 @@ async function sendGift(auth, callId, giftId) {
     throw err;
   }
 
-  const caller = await Caller.findOne({id: auth.userId});
-  if (!caller) {
-    const err = new Error('Caller not found.');
+  const receiver = await Receiver.findOne({id: call.receiverId})
+    .select('id agentId')
+    .lean();
+  if (!receiver) {
+    const err = new Error('Receiver not found.');
     err.statusCode = 404;
     throw err;
   }
 
-  const cost = Number(gift.coins);
-  const reward = Number(caller.rewardCoins || 0);
-  const wallet = Number(caller.coins || 0);
-  if (reward + wallet < cost) {
-    const err = new Error('Not enough coins to send this gift.');
-    err.statusCode = 402;
+  const cost = gift.coins * quantity;
+  const charge = await giftService.debitCaller(auth.userId, cost);
+
+  let transaction;
+  try {
+    transaction = await giftService.buildTransaction({
+      callId: call.id,
+      callerId: auth.userId,
+      receiver,
+      gift,
+      quantity,
+      idempotencyKey,
+      charge,
+    });
+    await GiftTransaction.create(transaction);
+  } catch (err) {
+    await giftService.refundCaller(auth.userId, charge);
+    if (err?.code === 11000 && idempotencyKey) {
+      const existing = await GiftTransaction.findOne({
+        callerId: auth.userId,
+        idempotencyKey,
+      }).lean();
+      if (existing) return replayGift(existing);
+    }
     throw err;
   }
 
-  let fromReward = 0;
-  let fromWallet = 0;
-  if (reward >= cost) {
-    caller.rewardCoins = reward - cost;
-    fromReward = cost;
-  } else {
-    fromReward = reward;
-    fromWallet = cost - reward;
-    caller.rewardCoins = 0;
-    caller.coins = wallet - fromWallet;
-  }
-
-  const crypto = require('crypto');
   const giftRow = {
-    id: `GFT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    id: transaction.id,
     giftId: gift.id,
     name: gift.name,
     emoji: gift.emoji,
     category: gift.category,
-    coins: cost,
+    coins: transaction.totalCoins,
+    quantity,
+    unitCoins: gift.coins,
+    transactionId: transaction.id,
     sentAt: new Date(),
   };
-  call.gifts = [...(call.gifts || []), giftRow];
-  call.giftsCoinsCharged = Number(call.giftsCoinsCharged || 0) + cost;
-  if (fromReward) {
-    call.rewardCoinsUsed = Number(call.rewardCoinsUsed || 0) + fromReward;
-  }
-  if (fromWallet) {
-    call.walletCoinsUsed = Number(call.walletCoinsUsed || 0) + fromWallet;
-  }
-
-  await caller.save();
-  await call.save();
-
-  // Credit receiver a share of gift coins (same purchase-rate INR conversion).
-  let giftAmountInr = 0;
-  try {
-    const earningsService = require('./earnings.service');
-    // Receiver earns half of gift coin value.
-    const shareCoins = Math.max(1, Math.round(cost * 0.5));
-    const credit = await earningsService.creditReceiverFromCoins({
-      receiverId: call.receiverId,
-      callerId: auth.userId,
-      coins: shareCoins,
-      source: 'gift',
-      referenceId: giftRow.id,
-      meta: {
-        callId: call.id,
-        giftId: gift.id,
-        giftName: gift.name,
-        giftCoins: cost,
+  await Call.updateOne(
+    {id: call.id},
+    {
+      $push: {gifts: giftRow},
+      $inc: {
+        giftsCoinsCharged: transaction.totalCoins,
+        promoCoinsUsed: charge.fromPromo || 0,
+        rewardCoinsUsed: charge.fromReward,
+        walletCoinsUsed: charge.fromWallet,
       },
-    });
-    giftAmountInr = Number(credit.amountInr || 0);
-    if (giftAmountInr > 0) {
-      call.receiverEarningsInr =
-        Number(call.receiverEarningsInr || 0) + giftAmountInr;
-      await call.save();
-    }
-    const notificationService = require('./notification.service');
-    notificationService
-      .notifyReceiverGift({
-        receiverId: call.receiverId,
-        giftName: gift.name,
-        emoji: gift.emoji,
-        amountInr: giftAmountInr,
-        coins: shareCoins,
-        callId: call.id,
-        callerName: caller.name || 'A caller',
-      })
-      .catch(() => undefined);
-  } catch (err) {
-    console.error('[gift.credit]', err.message || err);
-  }
+    },
+  );
 
-  const payload = await attachCallerBalance(call);
+  let shares = null;
+  let creditStatus = 'credited';
+  try {
+    shares = await giftService.creditShares(transaction, receiver.agentId || null);
+    if (shares.receiverInr > 0) {
+      await Call.updateOne(
+        {id: call.id},
+        {$inc: {receiverEarningsInr: shares.receiverInr}},
+      );
+    }
+  } catch (err) {
+    creditStatus = 'failed';
+    console.error('[gift.credit]', transaction.id, err.message || err);
+  }
+  await GiftTransaction.updateOne(
+    {id: transaction.id},
+    {
+      $set: {
+        creditStatus,
+        adminInr: shares?.adminInr || 0,
+        receiverInr: shares?.receiverInr || 0,
+        agentInr: shares?.agentInr || 0,
+      },
+    },
+  );
+
+  const caller = await Caller.findOne({id: auth.userId}).select('name').lean();
+  const mediaUrl = await giftService.resolveMediaUrl(gift);
+  const notificationService = require('./notification.service');
+  notificationService
+    .notifyReceiverGift({
+      receiverId: call.receiverId,
+      giftName: gift.name,
+      emoji: gift.emoji,
+      quantity,
+      amountInr: shares?.receiverInr || 0,
+      coins: transaction.receiverCoins,
+      callId: call.id,
+      callerName: caller?.name || 'A caller',
+    })
+    .catch(() => undefined);
+
+  const payload = await attachCallerBalance(await Call.findOne({id: call.id}));
+  const savedGift = {...giftRow, mediaUrl};
   emitToParticipants(call, 'call:gift', {
-    gift: giftRow,
+    gift: savedGift,
     call: payload,
   });
+
   return {
     call: payload,
-    gift: giftRow,
+    gift: savedGift,
+    transaction: giftService.toTransactionItem({
+      ...transaction,
+      creditStatus,
+      adminInr: shares?.adminInr || 0,
+      receiverInr: shares?.receiverInr || 0,
+      agentInr: shares?.agentInr || 0,
+    }),
   };
 }
 

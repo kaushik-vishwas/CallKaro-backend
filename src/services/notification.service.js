@@ -347,6 +347,7 @@ async function notifyReceiverGift({
   receiverId,
   giftName,
   emoji,
+  quantity = 1,
   amountInr,
   coins,
   callId,
@@ -356,7 +357,8 @@ async function notifyReceiverGift({
     return null;
   }
   const amount = Number(amountInr) || 0;
-  const label = `${emoji || '🎁'} ${giftName || 'Gift'}`.trim();
+  const qty = Math.max(1, Number(quantity) || 1);
+  const label = `${emoji || '🎁'} ${giftName || 'Gift'}${qty > 1 ? ` x${qty}` : ''}`.trim();
   return createForReceiver({
     receiverId,
     type: 'gift_received',

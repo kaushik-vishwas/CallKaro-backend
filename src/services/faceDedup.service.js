@@ -18,7 +18,14 @@ const storageService = require('./storage.service');
 let client = null;
 let collectionReady = false;
 
+if (config.onboardingFaceBypass) {
+  console.warn(
+    '[faceDedup] ONBOARDING_FACE_BYPASS=true — receiver onboarding face checks are SKIPPED (testing only).',
+  );
+}
+
 function isConfigured() {
+  if (config.onboardingFaceBypass) return false;
   return Boolean(
     config.rekognitionFaceDedup &&
       config.s3AccessKeyId &&

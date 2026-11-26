@@ -35,6 +35,8 @@ const callerSchema = new mongoose.Schema(
      * Fresh 1600 each claim day; previous day's unused balance expires next day.
      */
     rewardCoins: {type: Number, default: 0},
+    /** Promotional coins from recharge reward campaigns. Spent before purchased coins. */
+    promoCoins: {type: Number, default: 0},
     rewardCoinsDate: {type: String, default: null},
     dailyCheckInClaimedDates: {type: [String], default: []},
 

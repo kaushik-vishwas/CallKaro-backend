@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#9F1239"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="40" fill="url(#bg)"/>
+  <path d="M34 156 L58 118 Q68 104 88 102 L132 98 Q150 96 168 108 L200 124 Q220 130 222 148 L222 164 Q222 172 212 172 L44 172 Q34 172 34 162 Z" fill="url(#body)"/>
+  <path d="M96 110 L124 108 L124 130 L84 130 Z" fill="#BAE6FD"/>
+  <path d="M130 108 L162 116 L172 130 L130 130 Z" fill="#BAE6FD"/>
+  <rect x="200" y="140" width="12" height="8" rx="2" fill="#FDE68A"/>
+  <circle cx="82" cy="174" r="22" fill="#1F2937"/>
+  <circle cx="82" cy="174" r="10" fill="#CBD5E1"/>
+  <circle cx="186" cy="174" r="22" fill="#1F2937"/>
+  <circle cx="186" cy="174" r="10" fill="#CBD5E1"/>
+  <path d="M120 36 L124 46 L134 48 L124 52 L120 62 L116 52 L106 48 L116 46 Z" fill="#FACC15"/>
+</svg>

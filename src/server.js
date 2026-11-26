@@ -23,6 +23,7 @@ function listLanIpv4() {
 async function start() {
   await connectMongo();
   await require('./services/adminRechargePacks.service').seedDefaultPacks();
+  await require('./services/gift.service').seedDefaultGifts();
   const callRates = require('./services/callRates.service');
   await callRates.seedCallRates();
   await callRates.refreshCallRates();

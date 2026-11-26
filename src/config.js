@@ -126,6 +126,12 @@ const config = {
   rekognitionFaceDedup:
     String(process.env.AWS_REKOGNITION_FACE_DEDUP || 'true').toLowerCase() !==
     'false',
+  /**
+   * TESTING ONLY: skip the receiver onboarding face checks (video face vs profile
+   * photos, and duplicate-face lookup) so any video or photo can move forward.
+   */
+  onboardingFaceBypass:
+    String(process.env.ONBOARDING_FACE_BYPASS || 'false').toLowerCase() === 'true',
   rekognitionCollectionId: (
     process.env.AWS_REKOGNITION_COLLECTION_ID || 'callkaro-receivers'
   ).trim(),

@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
@@ -44,6 +45,15 @@ function createApp() {
   app.get('/api/health', (_req, res) => {
     return ok(res, healthPayload(), 'OK');
   });
+
+  // Default gift artwork (used when a gift has no uploaded image).
+  app.use(
+    '/assets/gifts',
+    express.static(path.join(__dirname, '..', 'public', 'gifts'), {
+      maxAge: '7d',
+      fallthrough: true,
+    }),
+  );
 
   registerModuleRoutes(app);
 

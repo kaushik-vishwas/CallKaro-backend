@@ -1170,6 +1170,18 @@ async function verifyRechargePayment(userId, payload) {
     Math.max(0, Number(order.coins || 0));
   await caller.save();
 
+  // Recharge reward campaigns: enroll when this successful recharge qualifies.
+  // Never blocks the payment response.
+  try {
+    await require('./rewardCampaign.service').onQualifyingRecharge({
+      callerId: userId,
+      amountInr: Number(order.amount || 0),
+      orderId: razorpayOrderId,
+    });
+  } catch (err) {
+    console.error('[campaign.enroll]', err.message || err);
+  }
+
   const notificationService = require('./notification.service');
   notificationService
     .createForCaller({

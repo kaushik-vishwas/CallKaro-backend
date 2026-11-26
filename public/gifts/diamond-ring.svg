@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF3C7"/>
+      <stop offset="50%" stop-color="#FACC15"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <linearGradient id="gem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="40" fill="url(#bg)"/>
+  <ellipse cx="128" cy="168" rx="60" ry="54" fill="none" stroke="url(#gold)" stroke-width="18"/>
+  <path d="M110 58 L128 32 L146 58 L128 80 Z" fill="url(#gem)" stroke="#1D4ED8" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M110 58 L146 58 L128 80 Z" fill="#FFFFFF" opacity="0.25"/>
+  <path d="M110 58 L128 32 L128 80 Z" fill="#FFFFFF" opacity="0.15"/>
+</svg>

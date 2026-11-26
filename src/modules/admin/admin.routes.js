@@ -16,6 +16,8 @@ const adminAnalyticsController = require('../../controllers/adminAnalytics.contr
 const adminRechargePacksController = require('../../controllers/adminRechargePacks.controller');
 const adminAnnouncementsController = require('../../controllers/adminAnnouncements.controller');
 const adminCallRatesController = require('../../controllers/adminCallRates.controller');
+const adminGiftsController = require('../../controllers/adminGifts.controller');
+const rewardCampaignController = require('../../controllers/rewardCampaign.controller');
 
 const router = express.Router();
 
@@ -252,6 +254,51 @@ router.patch(
   '/call-rates/:level',
   adminAuthRequired,
   adminCallRatesController.updateCallRate,
+);
+
+router.get('/gifts', adminAuthRequired, adminGiftsController.listGifts);
+router.post('/gifts', adminAuthRequired, adminGiftsController.createGift);
+// Declared before '/gifts/:id' so 'split' is not treated as a gift id.
+router.get('/gifts/split', adminAuthRequired, adminGiftsController.getSplit);
+router.patch('/gifts/split', adminAuthRequired, adminGiftsController.updateSplit);
+router.patch('/gifts/:id', adminAuthRequired, adminGiftsController.updateGift);
+router.delete('/gifts/:id', adminAuthRequired, adminGiftsController.deleteGift);
+router.post(
+  '/gifts/:id/media',
+  adminAuthRequired,
+  adminGiftsController.uploadGiftMedia,
+);
+router.get(
+  '/gifts/transactions',
+  adminAuthRequired,
+  adminGiftsController.listTransactions,
+);
+router.get('/gifts/summary', adminAuthRequired, adminGiftsController.getSummary);
+
+router.get(
+  '/reward-campaigns',
+  adminAuthRequired,
+  rewardCampaignController.adminListCampaigns,
+);
+router.post(
+  '/reward-campaigns',
+  adminAuthRequired,
+  rewardCampaignController.adminCreateCampaign,
+);
+router.patch(
+  '/reward-campaigns/:id',
+  adminAuthRequired,
+  rewardCampaignController.adminUpdateCampaign,
+);
+router.get(
+  '/reward-campaigns/:id/report',
+  adminAuthRequired,
+  rewardCampaignController.adminCampaignReport,
+);
+router.get(
+  '/reward-campaigns/:id/callers/:callerId',
+  adminAuthRequired,
+  rewardCampaignController.adminCallerHistory,
 );
 
 router.get(

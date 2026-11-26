@@ -156,6 +156,14 @@ async function listWalletTransactions(userId, {limit = 50} = {}) {
     });
   }
 
+  // Recharge reward campaign credits (promotional coins).
+  const promoClaims = await safeFind('campaign_claims', () =>
+    require('./rewardCampaign.service').listClaimsForWallet(uid, perSource),
+  );
+  for (const claim of promoClaims || []) {
+    items.push({...claim, createdAt: toIso(claim.createdAt)});
+  }
+
   items.sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
