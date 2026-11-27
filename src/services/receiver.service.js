@@ -1,4 +1,5 @@
 const Receiver = require('../models/Receiver');
+const {config} = require('../config');
 const storageService = require('./storage.service');
 const bcrypt = require('bcryptjs');
 const {vipProgress} = require('./leaderboard.service');
@@ -377,6 +378,17 @@ async function verifyOnboardingAudio(token, audioBuffer) {
       message: 'Record your verification video first.',
       status: 400,
     };
+  }
+
+  if (config.onboardingVoiceBypass) {
+    console.warn('[audio-verify] ONBOARDING_VOICE_BYPASS=true — voice check SKIPPED (testing only).');
+    receiver.audioVerification = {
+      status: 'passed',
+      bypassed: true,
+      checkedAt: new Date(),
+    };
+    await receiver.save();
+    return {ok: true, result: receiver.audioVerification};
   }
 
   const voice = require('./audioVerification.service');

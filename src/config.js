@@ -132,6 +132,12 @@ const config = {
    */
   onboardingFaceBypass:
     String(process.env.ONBOARDING_FACE_BYPASS || 'false').toLowerCase() === 'true',
+  /**
+   * TESTING ONLY: skip the receiver onboarding voice (audio gender) check so any
+   * recording moves forward. Marks the audio step as passed.
+   */
+  onboardingVoiceBypass:
+    String(process.env.ONBOARDING_VOICE_BYPASS || 'false').toLowerCase() === 'true',
   rekognitionCollectionId: (
     process.env.AWS_REKOGNITION_COLLECTION_ID || 'callkaro-receivers'
   ).trim(),
