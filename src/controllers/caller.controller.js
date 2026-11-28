@@ -320,27 +320,6 @@ async function editProfile(req, res) {
   }
 }
 
-async function dailyRewardStatus(req, res) {
-  try {
-    const status = await callerService.getDailyRewardStatus(req.auth.userId);
-    return ok(res, status, 'Daily reward status fetched');
-  } catch (error) {
-    return fail(res, error.message || 'Failed to fetch daily reward status.');
-  }
-}
-
-async function claimDailyReward(req, res) {
-  try {
-    const result = await callerService.claimDailyReward(req.auth.userId);
-    if (!result.ok) {
-      return fail(res, result.message);
-    }
-    return ok(res, result.data, 'Daily check-in claimed successfully');
-  } catch (error) {
-    return fail(res, error.message || 'Failed to claim daily reward.');
-  }
-}
-
 async function claimWelcomeTalk(req, res) {
   try {
     const result = await callerService.claimWelcomeTalk(req.auth.userId);
@@ -724,8 +703,6 @@ module.exports = {
   getUser,
   updatePassword,
   editProfile,
-  dailyRewardStatus,
-  claimDailyReward,
   claimWelcomeTalk,
   consumeWelcomeTalk,
   rewardsStatus,

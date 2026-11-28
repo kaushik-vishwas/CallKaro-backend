@@ -51,6 +51,8 @@ const callSchema = new mongoose.Schema(
     },
     providerPayload: {type: mongoose.Schema.Types.Mixed, default: {}},
     coinRatePerMinute: {type: Number, required: true, min: 1},
+    /** Coins the receiver keeps per minute after the admin split (set at call start). */
+    receiverCoinsPerMinute: {type: Number, default: 0},
     startedAt: {type: Date, default: Date.now},
     ringingAt: {type: Date, default: Date.now},
     acceptedAt: {type: Date, default: null},
@@ -65,6 +67,8 @@ const callSchema = new mongoose.Schema(
     promoCoinsUsed: {type: Number, default: 0},
     walletCoinsUsed: {type: Number, default: 0},
     giftsCoinsCharged: {type: Number, default: 0},
+    /** Coins from gifts that the receiver earned (their share of giftsCoinsCharged). */
+    receiverGiftCoinsCredited: {type: Number, default: 0},
     /** Internal coin units credited to receiver (800/min share). */
     receiverCoinsCredited: {type: Number, default: 0},
     /** INR credited to receiver wallet from this call. */

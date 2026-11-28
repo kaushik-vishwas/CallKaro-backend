@@ -14,7 +14,7 @@ function signToken(user, {role = 'caller'} = {}) {
   );
 }
 
-function authRequired(req, res, next) {
+async function authRequired(req, res, next) {
   const header = req.headers.authorization || '';
   const [scheme, token] = header.split(' ');
 
@@ -22,17 +22,38 @@ function authRequired(req, res, next) {
     return fail(res, 'Unauthorized. Token required.', 401);
   }
 
+  let payload;
   try {
-    const payload = jwt.verify(token, config.jwtSecret);
-    req.auth = {
-      userId: payload.sub,
-      email: payload.email,
-      role: payload.role || 'caller',
-    };
-    return next();
+    payload = jwt.verify(token, config.jwtSecret);
   } catch {
     return fail(res, 'Invalid or expired token.', 401);
   }
+
+  req.auth = {
+    userId: payload.sub,
+    email: payload.email,
+    role: payload.role || 'caller',
+  };
+
+  // Callers: a deleted, blocked or suspended account loses access on its next
+  // request, even with an old token. 401 makes the app sign the user out.
+  if (req.auth.role === 'caller') {
+    try {
+      const Caller = require('../models/Caller');
+      const caller = await Caller.findOne({id: payload.sub})
+        .select('isBlocked isSuspended')
+        .lean();
+      if (!caller) {
+        return fail(res, 'Account not found. Please log in again.', 401);
+      }
+      if (caller.isBlocked || caller.isSuspended) {
+        return fail(res, 'Your account is no longer active. Contact support.', 401);
+      }
+    } catch {
+      return fail(res, 'Could not verify your account. Try again.', 500);
+    }
+  }
+  return next();
 }
 
 async function agentAuthRequired(req, res, next) {

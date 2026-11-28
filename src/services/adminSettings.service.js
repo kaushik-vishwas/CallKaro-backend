@@ -188,10 +188,11 @@ async function getWalletSnapshot() {
 }
 
 function getHelpSupport() {
+  const {getPlatformText} = require('./platformSettings.service');
   return {
-    email: process.env.SUPPORT_EMAIL || 'support@callkaro.com',
-    phone: process.env.SUPPORT_PHONE || '+91 1800 000 2244',
-    hours: process.env.SUPPORT_HOURS || 'Mon–Sat, 9:00 AM – 7:00 PM IST',
+    email: getPlatformText('supportEmail'),
+    phone: getPlatformText('supportPhone'),
+    hours: getPlatformText('supportHours'),
   };
 }
 

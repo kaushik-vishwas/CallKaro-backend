@@ -2,32 +2,17 @@ const Receiver = require('../models/Receiver');
 const Agent = require('../models/Agent');
 const EarningLedger = require('../models/EarningLedger');
 const PlatformStats = require('../models/PlatformStats');
-const {config} = require('../config');
+const {coinsToInr, inrToCoins} = require('./coinValue.service');
+const {getCallSplit} = require('./callSplit.service');
 
-/** INR split of gross call/gift earnings — coins system unchanged. */
-const RECEIVER_INR_SHARE = 0.4;
-const AGENT_INR_SHARE = 0.2;
-const ADMIN_INR_SHARE = 0.4;
+/** Call and chat split (receiver / agent / admin) is admin-managed, see callSplit.service. */
 
-/**
- * Convert internal coin units → INR using purchase rate.
- * Default: 2500 coins = ₹100 → 1 coin = ₹0.04
- */
-function coinsToInr(coins) {
-  const rate = Math.max(1, Number(config.coinsPer100Inr) || 2500);
-  const value = (Number(coins) || 0) * (100 / rate);
-  return Math.round(value * 100) / 100;
-}
-
-function inrToCoins(amountInr) {
-  const rate = Math.max(1, Number(config.coinsPer100Inr) || 2500);
-  return Math.round((Number(amountInr) || 0) * (rate / 100));
-}
 
 function splitGrossInr(grossInr) {
   const gross = Math.max(0, Number(grossInr) || 0);
-  const receiverInr = Math.round(gross * RECEIVER_INR_SHARE * 100) / 100;
-  const agentInr = Math.round(gross * AGENT_INR_SHARE * 100) / 100;
+  const pct = getCallSplit();
+  const receiverInr = Math.round(gross * pct.receiverPercent) / 100;
+  const agentInr = Math.round(gross * pct.agentPercent) / 100;
   // Absorb rounding remainder into admin so parts sum to gross.
   const adminInr = Math.round((gross - receiverInr - agentInr) * 100) / 100;
   return {grossInr: gross, receiverInr, agentInr, adminInr};
@@ -109,9 +94,9 @@ async function creditReceiverFromCoins({
       adminInr: split.adminInr,
       agentId: receiver.agentId || null,
       split: {
-        receiver: RECEIVER_INR_SHARE,
-        agent: AGENT_INR_SHARE,
-        admin: ADMIN_INR_SHARE,
+        receiver: getCallSplit().receiverPercent / 100,
+        agent: getCallSplit().agentPercent / 100,
+        admin: getCallSplit().adminPercent / 100,
       },
     },
   });
@@ -167,9 +152,9 @@ async function migrateLegacyReceiverInrSplit() {
       agentInr: split.agentInr,
       adminInr: split.adminInr,
       split: {
-        receiver: RECEIVER_INR_SHARE,
-        agent: AGENT_INR_SHARE,
-        admin: ADMIN_INR_SHARE,
+        receiver: getCallSplit().receiverPercent / 100,
+        agent: getCallSplit().agentPercent / 100,
+        admin: getCallSplit().adminPercent / 100,
       },
       migratedFromFullCredit: true,
     };
@@ -258,7 +243,4 @@ module.exports = {
   splitGrossInr,
   creditReceiverFromCoins,
   migrateLegacyReceiverInrSplit,
-  RECEIVER_INR_SHARE,
-  AGENT_INR_SHARE,
-  ADMIN_INR_SHARE,
 };

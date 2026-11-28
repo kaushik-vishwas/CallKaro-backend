@@ -3,6 +3,20 @@ const {config} = require('../config');
 const storageService = require('./storage.service');
 const bcrypt = require('bcryptjs');
 const {vipProgress} = require('./leaderboard.service');
+const EarningLedger = require('../models/EarningLedger');
+
+/** Rupees the receiver earned since local midnight (IST). */
+async function earningsTodayInr(receiverId) {
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const istNow = new Date(Date.now() + IST_OFFSET_MS);
+  istNow.setUTCHours(0, 0, 0, 0);
+  const start = new Date(istNow.getTime() - IST_OFFSET_MS);
+  const [row] = await EarningLedger.aggregate([
+    {$match: {receiverId, createdAt: {$gte: start}}},
+    {$group: {_id: null, total: {$sum: '$amountInr'}}},
+  ]);
+  return Math.round((Number(row?.total) || 0) * 100) / 100;
+}
 
 function genderLabel(gender) {
   if (!gender) return '';
@@ -553,6 +567,7 @@ async function publicReceiverAppProfile(receiver) {
     walletBalance,
     pendingEarnings,
     totalEarned,
+    earningsTodayInr: await earningsTodayInr(receiver.id),
     totalHours: progress.hoursDone,
     hoursDone: progress.hoursDone,
     hoursTarget: progress.hoursTarget,

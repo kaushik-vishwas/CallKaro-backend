@@ -6,6 +6,7 @@ const Receiver = require('../models/Receiver');
 
 const COMMISSION_RATE = 0.4;
 const REVENUE_MULTIPLIER = 2.5;
+const coinValue = require('./coinValue.service');
 const PENDING_RATE = 0.19;
 
 function formatDateLabel(date) {
@@ -139,9 +140,11 @@ function toListItem(agent, metrics, rank) {
     joinedAt: formatDateLabel(agent.createdAt),
     lastActive: formatRelative(agent.updatedAt),
     receivers: m.receivers,
-    revenue: m.revenue,
-    commission: m.commission,
-    pending: m.pending,
+    // Real figures: receivers' total earnings, the agent's stored earnings,
+    // and what is still unpaid (no agent payouts are recorded yet, so all of it).
+    revenue: m.earnings,
+    commission: Math.round(Number(agent.earnings) || 0),
+    pending: Math.round(Number(agent.earnings) || 0),
     rank,
     status: agent.isActive ? 'active' : 'inactive',
     highRevenue: false,
@@ -495,7 +498,7 @@ async function getAgentDetail(id) {
         id: r.id,
         name: r.name,
         calls: r.totalCalls || 0,
-        coinsEarned: Math.round((r.earnings || 0) * 1.25),
+        coinsEarned: coinValue.inrToCoins(r.earnings || 0),
         revenue: Math.round((r.earnings || 0) * REVENUE_MULTIPLIER),
         commission: Math.round((r.earnings || 0) * COMMISSION_RATE),
         status:

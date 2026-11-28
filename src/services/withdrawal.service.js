@@ -4,9 +4,10 @@ const Withdrawal = require('../models/Withdrawal');
 const EarningLedger = require('../models/EarningLedger');
 const {config} = require('../config');
 
-const FEE_RATE = Number(process.env.WITHDRAW_FEE_RATE || 0.03);
-const MIN_BALANCE_INR = Number(process.env.WITHDRAW_MIN_BALANCE_INR || 1000);
-const MIN_WITHDRAW_INR = Number(process.env.WITHDRAW_MIN_AMOUNT_INR || 100);
+const {getPlatformNumber} = require('./platformSettings.service');
+const feeRate = () => getPlatformNumber('withdrawFeeRate');
+const minBalanceInr = () => getPlatformNumber('withdrawMinBalanceInr');
+const minWithdrawInr = () => getPlatformNumber('withdrawMinAmountInr');
 const OTP_TTL_MS = 5 * 60 * 1000;
 
 function maskAccount(accountNumber) {
@@ -53,10 +54,10 @@ function publicBank(receiver) {
 
 function calcFee(amountInr) {
   const amount = Math.max(0, Math.round(Number(amountInr) || 0));
-  const feeInr = Math.round(amount * FEE_RATE);
+  const feeInr = Math.round(amount * feeRate());
   return {
     amountInr: amount,
-    feeRate: FEE_RATE,
+    feeRate: feeRate(),
     feeInr,
     netInr: Math.max(0, amount - feeInr),
   };
@@ -104,7 +105,7 @@ function publicWithdrawal(doc) {
     id: row.id,
     amountInr: Number(row.amountInr) || 0,
     feeInr: Number(row.feeInr) || 0,
-    feeRate: Number(row.feeRate) || FEE_RATE,
+    feeRate: Number(row.feeRate) || feeRate(),
     netInr: Number(row.netInr) || 0,
     status: row.status,
     bank: row.bankSnapshot || {},
@@ -226,7 +227,7 @@ async function getWalletSummary(receiverId) {
     .slice(0, 40)
     .map(({createdAt, ...rest}) => rest);
 
-  const maxWithdrawable = Math.max(0, balanceInr - MIN_BALANCE_INR);
+  const maxWithdrawable = Math.max(0, balanceInr - minBalanceInr());
   const {inrToCoins} = require('./earnings.service');
 
   return {
@@ -236,10 +237,10 @@ async function getWalletSummary(receiverId) {
       balanceCoins: inrToCoins(balanceInr),
       pendingEarnings: Math.round(pendingEarnings),
       pendingCoins: inrToCoins(pendingEarnings),
-      minBalanceInr: MIN_BALANCE_INR,
-      minWithdrawInr: MIN_WITHDRAW_INR,
+      minBalanceInr: minBalanceInr(),
+      minWithdrawInr: minWithdrawInr(),
       maxWithdrawable: Math.round(maxWithdrawable),
-      feeRate: FEE_RATE,
+      feeRate: feeRate(),
       nextWithdrawDays: 0,
       bank: publicBank(receiver),
       breakdown: breakdown.map(item => ({
@@ -328,18 +329,18 @@ async function createWithdrawal(receiverId, amountInr) {
 
   const balanceInr = Math.max(0, Number(receiver.walletBalance) || 0);
   const fees = calcFee(amountInr);
-  if (fees.amountInr < MIN_WITHDRAW_INR) {
+  if (fees.amountInr < minWithdrawInr()) {
     return {
       ok: false,
-      message: `Minimum withdrawal is ₹${MIN_WITHDRAW_INR}.`,
+      message: `Minimum withdrawal is ₹${minWithdrawInr()}.`,
       status: 400,
     };
   }
-  const maxWithdrawable = Math.max(0, balanceInr - MIN_BALANCE_INR);
+  const maxWithdrawable = Math.max(0, balanceInr - minBalanceInr());
   if (fees.amountInr > maxWithdrawable) {
     return {
       ok: false,
-      message: `You can withdraw up to ₹${Math.round(maxWithdrawable).toLocaleString('en-IN')} (₹${MIN_BALANCE_INR} must remain).`,
+      message: `You can withdraw up to ₹${Math.round(maxWithdrawable).toLocaleString('en-IN')} (₹${minBalanceInr()} must remain).`,
       status: 400,
     };
   }
@@ -533,6 +534,6 @@ module.exports = {
   getWithdrawal,
   resendOtp,
   calcFee,
-  FEE_RATE,
-  MIN_BALANCE_INR,
+  feeRate,
+  minBalanceInr,
 };

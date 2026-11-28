@@ -31,6 +31,24 @@ async function start() {
   setInterval(() => {
     callRates.refreshCallRates().catch(() => undefined);
   }, 60_000).unref();
+  const coinValue = require('./services/coinValue.service');
+  await coinValue.seedCoinValue();
+  await coinValue.refreshCoinValue();
+  setInterval(() => {
+    coinValue.refreshCoinValue().catch(() => undefined);
+  }, 60_000).unref();
+  const platformSettings = require('./services/platformSettings.service');
+  await platformSettings.seedPlatformSettings();
+  await platformSettings.refreshPlatformSettings();
+  setInterval(() => {
+    platformSettings.refreshPlatformSettings().catch(() => undefined);
+  }, 60_000).unref();
+  const callSplit = require('./services/callSplit.service');
+  await callSplit.seedCallSplit();
+  await callSplit.refreshCallSplit();
+  setInterval(() => {
+    callSplit.refreshCallSplit().catch(() => undefined);
+  }, 60_000).unref();
   const vipPlans = require('./services/vipPlans.service');
   await vipPlans.seedVipPlans();
   await vipPlans.refreshVipPlans();

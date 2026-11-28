@@ -1,3 +1,4 @@
+const coinValue = require('./coinValue.service');
 const Caller = require('../models/Caller');
 const Receiver = require('../models/Receiver');
 const Agent = require('../models/Agent');
@@ -678,7 +679,6 @@ async function getReceiverRankings({period = 'monthly', limit = 50} = {}) {
     rankingsSource = receivers.map(r => ({
       _id: r.id,
       callsHandled: Number(r.totalCalls) || 0,
-      coinsEarned: Math.round((Number(r.earnings) || 0) * 25),
       revenue: Number(r.earnings) || 0,
       talkSeconds: Math.round((Number(r.totalHours) || 0) * 3600 * 0.7),
       _fallback: true,
@@ -706,7 +706,8 @@ async function getReceiverRankings({period = 'monthly', limit = 50} = {}) {
       id: row._id,
       name: receiver?.name || row._id || 'Receiver',
       callsHandled: Number(row.callsHandled) || 0,
-      coinsEarned: Number(row.coinsEarned) || 0,
+      // Coins = the receiver's earned rupees at the current coin value.
+      coinsEarned: coinValue.inrToCoins(Number(row.revenue) || 0),
       revenue: Number(row.revenue) || 0,
       onlineTime: formatDurationHours(onlineHours),
       idleTime: formatDurationHours(idleHours),

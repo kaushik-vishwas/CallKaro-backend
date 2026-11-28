@@ -1,10 +1,13 @@
 const Receiver = require('../models/Receiver');
 const Agent = require('../models/Agent');
 const Withdrawal = require('../models/Withdrawal');
+const EarningLedger = require('../models/EarningLedger');
+const Call = require('../models/Call');
 const storageService = require('./storage.service');
 
 const COMMISSION_RATE = 0.4;
 const REVENUE_MULTIPLIER = 2.5;
+const coinValue = require('./coinValue.service');
 
 function formatDateLabel(date) {
   if (!date) return '';
@@ -99,7 +102,7 @@ function moneyFromEarnings(earnings) {
   return {
     earnings: e,
     revenue: Math.round(e * REVENUE_MULTIPLIER),
-    coinsEarned: Math.round(e * 1.25),
+    coinsEarned: coinValue.inrToCoins(e),
     agentCommission: Math.round(e * COMMISSION_RATE),
   };
 }
@@ -111,6 +114,63 @@ async function loadAgentsMap(agentIds) {
     .select('id name agentCode')
     .lean();
   return new Map(agents.map(a => [a.id, a]));
+}
+
+/** Talk time as "41 sec", "4 min 5 sec", or "2 hr 3 min". */
+function formatTalkTime(totalSeconds) {
+  const s = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  if (s < 60) return `${s} sec`;
+  const m = Math.floor(s / 60);
+  const remSec = s % 60;
+  if (m < 60) return `${m} min ${remSec} sec`;
+  const h = Math.floor(m / 60);
+  return `${h} hr ${m % 60} min`;
+}
+
+/** Total completed call seconds per receiver. */
+async function talkSecondsByReceiver(receiverIds) {
+  const rows = await Call.aggregate([
+    {$match: {receiverId: {$in: receiverIds}, status: 'ended'}},
+    {$group: {_id: '$receiverId', seconds: {$sum: {$ifNull: ['$durationSeconds', 0]}}}},
+  ]);
+  return new Map(rows.map(r => [r._id, Number(r.seconds) || 0]));
+}
+
+/**
+ * Rupees earned per receiver from gifts and chat (earnings ledger sources).
+ * Calls are the remainder of the total, so the three always add up.
+ */
+async function giftAndChatInrByReceiver(receiverIds) {
+  const rows = await EarningLedger.aggregate([
+    {$match: {receiverId: {$in: receiverIds}, source: {$in: ['gift', 'chat']}}},
+    {
+      $group: {
+        _id: {receiverId: '$receiverId', source: '$source'},
+        total: {$sum: '$amountInr'},
+      },
+    },
+  ]);
+  const map = new Map();
+  for (const row of rows) {
+    const entry = map.get(row._id.receiverId) || {gift: 0, chat: 0};
+    entry[row._id.source] = Number(row.total) || 0;
+    map.set(row._id.receiverId, entry);
+  }
+  return map;
+}
+
+/** Adds coins from calls, gifts and chat (sum equals coinsEarned). */
+function withSourceBreakdown(item, sourceInr) {
+  const gift = sourceInr?.gift || 0;
+  const chat = sourceInr?.chat || 0;
+  const giftCoinsEarned = coinValue.inrToCoins(gift);
+  const chatCoinsEarned = coinValue.inrToCoins(chat);
+  return {
+    ...item,
+    giftCoinsEarned,
+    chatCoinsEarned,
+    callCoinsEarned: Math.max(0, item.coinsEarned - giftCoinsEarned - chatCoinsEarned),
+  };
 }
 
 function toListItem(receiver, agent, rank, topPerformer) {
@@ -219,6 +279,14 @@ async function listReceivers({
       index + 1,
       topPerformer,
     );
+  });
+
+  const sourceMap = await giftAndChatInrByReceiver(all.map(r => r.id));
+  items = items.map(item => withSourceBreakdown(item, sourceMap.get(item.id)));
+  const talkMap = await talkSecondsByReceiver(all.map(r => r.id));
+  items = items.map(item => {
+    const talkSeconds = talkMap.get(item.id) || 0;
+    return {...item, talkSeconds, talkTimeLabel: formatTalkTime(talkSeconds)};
   });
 
   if (tab === 'online') {
@@ -383,7 +451,11 @@ async function getReceiverDetail(id) {
 
   const agentsMap = await loadAgentsMap([receiver.agentId]);
   const agent = agentsMap.get(receiver.agentId);
-  const listItem = toListItem(receiver, agent, rank, topPerformer);
+  const sourceMap = await giftAndChatInrByReceiver([receiver.id]);
+  const listItem = withSourceBreakdown(
+    toListItem(receiver, agent, rank, topPerformer),
+    sourceMap.get(receiver.id),
+  );
   const money = moneyFromEarnings(receiver.earnings);
 
   const [withdrawals, paidAgg] = await Promise.all([

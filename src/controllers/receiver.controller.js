@@ -134,7 +134,11 @@ async function me(req, res) {
     }
     return ok(
       res,
-      {user: await receiverService.publicReceiverAppProfile(receiver)},
+      {
+        user: await receiverService.publicReceiverAppProfile(receiver),
+        coinsPerRupee: require('../services/coinValue.service').getCoinsPerRupee(),
+        callSplit: require('../services/callSplit.service').getCallSplit(),
+      },
       'Receiver fetched',
     );
   } catch (error) {

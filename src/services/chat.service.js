@@ -1,6 +1,7 @@
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const Caller = require('../models/Caller');
+const {getPlatformNumber} = require('./platformSettings.service');
 const Receiver = require('../models/Receiver');
 const storageService = require('./storage.service');
 
@@ -413,8 +414,7 @@ async function sendMessage(auth, conversationId, text) {
 
   // Non-VIP callers pay per message; VIP chat is free. Receiver messages are free.
   if (viewerRole === 'caller') {
-    const {config} = require('../config');
-    const cost = Math.max(0, Number(config.coinsPerChatMessage) || 10);
+    const cost = Math.max(0, getPlatformNumber('coinsPerChatMessage'));
     const caller = await Caller.findOne({id: auth.userId});
     if (!caller) {
       const err = new Error('Caller not found.');

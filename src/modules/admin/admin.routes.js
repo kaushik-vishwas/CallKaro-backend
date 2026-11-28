@@ -40,6 +40,11 @@ router.post(
 );
 router.get('/settings/wallet', adminAuthRequired, adminController.getWallet);
 router.get('/settings/help', adminAuthRequired, adminController.getHelp);
+router.put(
+  '/settings/help',
+  adminAuthRequired,
+  require('../../controllers/adminMoneySettings.controller').updateHelpSupport,
+);
 router.get('/settings/bank', adminAuthRequired, adminController.getBank);
 router.post(
   '/settings/bank/send-otp',
@@ -249,6 +254,19 @@ router.get(
   '/call-rates',
   adminAuthRequired,
   adminCallRatesController.listCallRates,
+);
+const adminMoneySettingsController = require('../../controllers/adminMoneySettings.controller');
+router.get('/money-settings', adminAuthRequired, adminMoneySettingsController.getMoneySettings);
+router.put('/money-settings', adminAuthRequired, adminMoneySettingsController.updateMoneySettings);
+router.put(
+  '/call-split',
+  adminAuthRequired,
+  adminCallRatesController.updateCallSplit,
+);
+router.put(
+  '/coin-value',
+  adminAuthRequired,
+  adminCallRatesController.updateCoinValue,
 );
 router.patch(
   '/call-rates/:level',

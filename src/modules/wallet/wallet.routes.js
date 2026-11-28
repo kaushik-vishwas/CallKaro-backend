@@ -12,8 +12,6 @@ router.post(
   rewardCampaignController.claimCallerCampaign,
 );
 
-router.get('/daily-reward-status', authRequired, callerController.dailyRewardStatus);
-router.post('/claim-daily-reward', authRequired, callerController.claimDailyReward);
 router.post('/claim-welcome-talk', authRequired, callerController.claimWelcomeTalk);
 router.post('/consume-welcome-talk', authRequired, callerController.consumeWelcomeTalk);
 router.get('/rewards-status', authRequired, callerController.rewardsStatus);

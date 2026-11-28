@@ -11,7 +11,8 @@ const RING_TIMEOUT_MS = 45_000;
 /** Connected calls with no heartbeat for this long are treated as abandoned. */
 const STALE_CONNECTED_MS = 90_000;
 const ACTIVE_STATUSES = ['ringing', 'accepted', 'connected'];
-const BASE_COIN_RATE = () => Number(config.rewardCoinsPerVideoMinute || 1600);
+// Lowest admin-set category rate (used only if a call has no rate of its own).
+const BASE_COIN_RATE = () => Number(getCallRatesByLevel()[3]) || 1;
 
 const {getCallRatesByLevel} = require('./callRates.service');
 const {
@@ -47,6 +48,19 @@ function resolveCoinRate(caller, receiverLevel) {
 function receiverSharePerMinute(receiverLevel) {
   const charge = coinRateForReceiverLevel(receiverLevel);
   return Math.max(1, Math.round(charge / 2));
+}
+
+/**
+ * Coins the receiver finally keeps per minute (after the admin call split and
+ * coin value). This is what the receiver app shows.
+ */
+function receiverFinalCoinsPerMinute(receiverLevel) {
+  const {coinsToInr, inrToCoins} = require('./coinValue.service');
+  const {getCallSplit} = require('./callSplit.service');
+  const share = receiverSharePerMinute(receiverLevel);
+  const pct = getCallSplit().receiverPercent;
+  const inr = Math.round(coinsToInr(share) * pct) / 100;
+  return inrToCoins(inr);
 }
 
 function remainingMinutesForCaller(caller, coinRate) {
@@ -102,6 +116,7 @@ function publicCall(doc, {includeProvider = true, caller = null} = {}) {
     status: row.status,
     provider: row.provider || 'mock',
     coinRatePerMinute: rate,
+    receiverCoinsPerMinute: Number(row.receiverCoinsPerMinute || 0),
     baseCoinRatePerMinute: baseRate,
     isVipRate: vip,
     startedAt: row.startedAt,
@@ -113,6 +128,7 @@ function publicCall(doc, {includeProvider = true, caller = null} = {}) {
     billedMinutes: billed,
     coinsCharged: row.coinsCharged || 0,
     giftsCoinsCharged,
+    receiverGiftCoinsCredited: Number(row.receiverGiftCoinsCredited || 0),
     gifts,
     receiverCoinsCredited: Number(row.receiverCoinsCredited || 0),
     receiverEarningsInr: Number(row.receiverEarningsInr || 0),
@@ -167,7 +183,7 @@ async function attachCallerBalance(callDoc) {
   return publicCallHydrated(callDoc, {caller});
 }
 
-function emitToParticipants(call, event, extra = {}) {
+function emitToParticipants(call, event, extra = {}, receiverExtra = {}) {
   const io = getIo();
   if (!io || !call) {
     return;
@@ -176,12 +192,12 @@ function emitToParticipants(call, event, extra = {}) {
     .then(hydrated => {
       const payload = {...hydrated, ...extra};
       io.to(`caller:${call.callerId}`).emit(event, payload);
-      io.to(`receiver:${call.receiverId}`).emit(event, payload);
+      io.to(`receiver:${call.receiverId}`).emit(event, {...payload, ...receiverExtra});
     })
     .catch(() => {
       const payload = {...publicCall(call), ...extra};
       io.to(`caller:${call.callerId}`).emit(event, payload);
-      io.to(`receiver:${call.receiverId}`).emit(event, payload);
+      io.to(`receiver:${call.receiverId}`).emit(event, {...payload, ...receiverExtra});
     });
 }
 
@@ -479,6 +495,26 @@ async function assertCanAffordMinute(caller, coinRate) {
 }
 
 /**
+ * Bills whole minutes, rounded up from the first second: 1 sec = 1 min,
+ * 63 sec = 2 min. Free welcome minutes are used first (chargeOneMinute), then
+ * coins. Mutates call and caller (caller must be saved after).
+ * Returns {ok: false} when a minute could not be paid.
+ */
+function settleCallBilling(call, caller) {
+  const dur = Math.max(0, Number(call.durationSeconds) || 0);
+  const wanted = dur > 0 ? Math.ceil(dur / 60) : 0;
+  let ok = true;
+  while ((call.billedMinutes || 0) < wanted) {
+    const charged = chargeOneMinute(caller, call.coinRatePerMinute, call);
+    if (!charged.ok) {
+      ok = false;
+      break;
+    }
+  }
+  return {ok};
+}
+
+/**
  * Charge one billable minute. Mutates caller doc; caller must save after.
  */
 function chargeOneMinute(caller, coinRate, call) {
@@ -526,7 +562,8 @@ function chargeOneMinute(caller, coinRate, call) {
  */
 async function syncReceiverCallEarnings(call) {
   const {config} = require('../config');
-  let share = Math.max(0, Number(config.receiverCoinsPerVideoMinute) || 800);
+  // Share comes from the receiver's level (admin call rates); unknown receiver = no credit.
+  let share = 0;
   if (call.receiverId) {
     try {
       const receiver = await Receiver.findOne({id: call.receiverId})
@@ -536,7 +573,7 @@ async function syncReceiverCallEarnings(call) {
         share = receiverSharePerMinute(receiver.level);
       }
     } catch {
-      // keep fallback share
+      // keep share at 0
     }
   }
   const expected = Math.max(0, Number(call.billedMinutes) || 0) * share;
@@ -824,6 +861,7 @@ async function createRingingCall(
       redirectedFrom: redirectedFrom || null,
     },
     coinRatePerMinute: coinRate,
+    receiverCoinsPerMinute: receiverFinalCoinsPerMinute(receiver.level),
     callerSnapshot: {
       name: caller.name || 'Caller',
       avatarUrl: callerAvatar || caller.avatarUrl || '',
@@ -1186,23 +1224,10 @@ async function endCall(auth, callId, reason) {
       0,
       Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
     );
-    // Bill any remaining fraction beyond already billed minutes (>5s into next minute).
-    const expectedMinutes = Math.max(
-      1,
-      Math.ceil(Math.max(call.durationSeconds - 5, 0) / 60) || 1,
-    );
-    const toBill = Math.max(0, expectedMinutes - (call.billedMinutes || 0));
-    if (toBill > 0) {
-      const caller = await Caller.findOne({id: call.callerId});
-      if (caller) {
-        for (let i = 0; i < toBill; i += 1) {
-          const charged = chargeOneMinute(caller, call.coinRatePerMinute, call);
-          if (!charged.ok) {
-            break;
-          }
-        }
-        await caller.save();
-      }
+    const callerAtEnd = await Caller.findOne({id: call.callerId});
+    if (callerAtEnd) {
+      settleCallBilling(call, callerAtEnd);
+      await callerAtEnd.save();
     }
   }
 
@@ -1276,7 +1301,7 @@ async function heartbeat(auth, callId) {
     throw err;
   }
   if (call.status !== 'connected' || !call.connectedAt) {
-    return publicCallHydrated(call);
+    return attachCallerBalance(call);
   }
 
   const now = new Date();
@@ -1286,32 +1311,25 @@ async function heartbeat(auth, callId) {
     Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
   );
 
-  const expectedMinutes = Math.max(1, Math.ceil(call.durationSeconds / 60));
-  const missing = expectedMinutes - (call.billedMinutes || 0);
-
-  if (missing > 0) {
-    const caller = await Caller.findOne({id: call.callerId});
-    if (!caller) {
-      return publicCallHydrated(call);
-    }
-    for (let i = 0; i < missing; i += 1) {
-      const charged = chargeOneMinute(caller, call.coinRatePerMinute, call);
-      if (!charged.ok) {
-        call.status = 'ended';
-        call.endedAt = now;
-        call.endReason = 'insufficient_coins';
-        await syncReceiverCallEarnings(call);
-        await caller.save();
-        await call.save();
-        emitToParticipants(call, 'call:ended', {forceEnd: true});
-        require('./receiverRouting.service')
-          .clearReceiverBusyIfIdle(call.receiverId)
-          .catch(() => undefined);
-        return publicCallHydrated(call);
-      }
-    }
-    await caller.save();
+  const caller = await Caller.findOne({id: call.callerId});
+  if (!caller) {
+    return attachCallerBalance(call);
   }
+  const settle = settleCallBilling(call, caller);
+  if (!settle.ok) {
+    call.status = 'ended';
+    call.endedAt = now;
+    call.endReason = 'insufficient_coins';
+    await syncReceiverCallEarnings(call);
+    await caller.save();
+    await call.save();
+    emitToParticipants(call, 'call:ended', {forceEnd: true});
+    require('./receiverRouting.service')
+      .clearReceiverBusyIfIdle(call.receiverId)
+      .catch(() => undefined);
+    return attachCallerBalance(call);
+  }
+  await caller.save();
 
   await syncReceiverCallEarnings(call);
   await call.save();
@@ -1473,6 +1491,7 @@ async function sendGift(auth, callId, body = {}) {
       $push: {gifts: giftRow},
       $inc: {
         giftsCoinsCharged: transaction.totalCoins,
+        receiverGiftCoinsCredited: transaction.receiverCoins,
         promoCoinsUsed: charge.fromPromo || 0,
         rewardCoinsUsed: charge.fromReward,
         walletCoinsUsed: charge.fromWallet,
@@ -1524,10 +1543,19 @@ async function sendGift(auth, callId, body = {}) {
 
   const payload = await attachCallerBalance(await Call.findOne({id: call.id}));
   const savedGift = {...giftRow, mediaUrl};
-  emitToParticipants(call, 'call:gift', {
-    gift: savedGift,
-    call: payload,
-  });
+  // Caller sees the full price; the receiver sees only their own share.
+  emitToParticipants(
+    call,
+    'call:gift',
+    {gift: savedGift, call: payload},
+    {
+      gift: {
+        ...savedGift,
+        coins: transaction.receiverCoins,
+        receiverInr: shares?.receiverInr || 0,
+      },
+    },
+  );
 
   return {
     call: payload,
@@ -1605,6 +1633,7 @@ module.exports = {
   rejectCall,
   endCall,
   heartbeat,
+  settleCallBilling,
   getCall,
   listHistory,
   getActive,

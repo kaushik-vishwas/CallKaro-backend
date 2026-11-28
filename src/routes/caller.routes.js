@@ -19,8 +19,6 @@ router.post('/update-password', authRequired, callerController.updatePassword);
 router.patch('/edit-profile', authRequired, callerController.editProfile);
 
 // Daily rewards / welcome talk (token required) — separate from wallet coins
-router.get('/daily-reward-status', authRequired, callerController.dailyRewardStatus);
-router.post('/claim-daily-reward', authRequired, callerController.claimDailyReward);
 router.post('/claim-welcome-talk', authRequired, callerController.claimWelcomeTalk);
 router.post('/consume-welcome-talk', authRequired, callerController.consumeWelcomeTalk);
 router.get('/rewards-status', authRequired, callerController.rewardsStatus);

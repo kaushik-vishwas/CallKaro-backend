@@ -2,10 +2,10 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const {v4: uuidv4} = require('uuid');
 const {config} = require('../config');
+const {getPlatformNumber} = require('./platformSettings.service');
 const {sendOtpEmail, isEmailConfigured} = require('./email.service');
 const Caller = require('../models/Caller');
 const Otp = require('../models/Otp');
-const DailyReward = require('../models/DailyReward');
 const Order = require('../models/Order');
 const Receiver = require('../models/Receiver');
 const storageService = require('./storage.service');
@@ -20,56 +20,12 @@ function startOfUtcDay(date) {
 }
 
 /** Day 1 = account creation day; returns 1..N (may be > 7). */
-function getCheckInDayIndex(createdAt, now = new Date()) {
-  const start = startOfUtcDay(createdAt || now);
-  const today = startOfUtcDay(now);
-  return Math.floor((today - start) / 86400000) + 1;
-}
-
-function getEffectiveRewardCoins(caller) {
-  const today = todayKey();
-  if (caller.rewardCoinsDate === today) {
-    return Number(caller.rewardCoins || 0);
-  }
-  return 0;
-}
-
-function buildRewardsSnapshot(caller) {
-  const today = todayKey();
-  const dayIndex = getCheckInDayIndex(caller.createdAt);
-  const totalDays = config.dailyCheckInDays;
-  const claimedDates = Array.isArray(caller.dailyCheckInClaimedDates)
-    ? caller.dailyCheckInClaimedDates
-    : [];
-  const claimedToday = claimedDates.includes(today);
-  const withinWindow = dayIndex >= 1 && dayIndex <= totalDays;
-  const effectiveRewardCoins = getEffectiveRewardCoins(caller);
-
-  return {
-    walletCoins: Number(caller.coins || 0),
-    welcomeTalkMinutes: Number(caller.welcomeTalkMinutes || 0),
-    welcomeTalkClaimed: Boolean(caller.welcomeTalkClaimed),
-    rewardCoins: effectiveRewardCoins,
-    rewardCoinsDate: effectiveRewardCoins > 0 ? today : null,
-    rewardCoinsPerVideoMinute: config.rewardCoinsPerVideoMinute,
-    dailyCheckIn: {
-      dayIndex: Math.min(dayIndex, totalDays + 1),
-      totalDays,
-      withinWindow,
-      canClaim: withinWindow && !claimedToday,
-      claimedToday,
-      rewardCoinsAmount: config.dailyCheckInCoins,
-      claimedDates,
-      endsAfterDays: totalDays,
-    },
-    milestones: buildMilestonesSnapshot(caller),
-  };
-}
+const MILESTONE_COIN_KEYS = {30: 'milestone30Coins', 60: 'milestone60Coins', 120: 'milestone120Coins'};
 
 function talkMilestoneDefs() {
   return (config.talkMilestones || []).map(row => ({
     minutes: Number(row.minutes),
-    coins: Number(row.coins),
+    coins: getPlatformNumber(MILESTONE_COIN_KEYS[Number(row.minutes)]),
   }));
 }
 
@@ -106,6 +62,16 @@ function buildMilestonesSnapshot(caller) {
  * After a connected call ends: accumulate talk time and notify newly unlocked milestones.
  * Mutates + saves caller.
  */
+function buildRewardsSnapshot(caller) {
+  return {
+    walletCoins: walletTotal(caller),
+    welcomeTalkMinutes: Number(caller.welcomeTalkMinutes || 0),
+    welcomeTalkClaimed: Boolean(caller.welcomeTalkClaimed),
+    rewardCoins: Number(caller.rewardCoins || 0),
+    rewardCoinsDate: caller.rewardCoinsDate || null,
+  };
+}
+
 async function recordTalkTimeAndUnlockMilestones(callerId, durationSeconds) {
   const added = Math.max(0, Math.floor(Number(durationSeconds) || 0));
   if (!callerId || added <= 0) {
@@ -233,7 +199,7 @@ async function claimTalkMilestone(userId, minutesInput) {
       data: {
         minutes: def.minutes,
         coins: def.coins,
-        coinBalance: caller.coins,
+        coinBalance: walletTotal(caller),
       },
     })
     .catch(() => undefined);
@@ -243,7 +209,7 @@ async function claimTalkMilestone(userId, minutesInput) {
     data: {
       minutes: def.minutes,
       coinsAdded: def.coins,
-      coinBalance: caller.coins,
+      coinBalance: walletTotal(caller),
       milestones: buildMilestonesSnapshot(caller),
       message: `${def.coins} coins added to your wallet.`,
     },
@@ -280,6 +246,11 @@ function getCallerLevelSnapshot(caller) {
   };
 }
 
+/** Balance shown to the caller: paid coins plus recharge-campaign (promo) coins. */
+function walletTotal(caller) {
+  return Number(caller.coins || 0) + Number(caller.promoCoins || 0);
+}
+
 function publicUser(caller) {
   const rewards = buildRewardsSnapshot(caller);
   const vip = getVipSnapshot(caller);
@@ -297,8 +268,6 @@ function publicUser(caller) {
     welcomeTalkClaimed: rewards.welcomeTalkClaimed,
     rewardCoins: rewards.rewardCoins,
     rewardCoinsDate: rewards.rewardCoinsDate,
-    rewardCoinsPerVideoMinute: rewards.rewardCoinsPerVideoMinute,
-    dailyCheckIn: rewards.dailyCheckIn,
     isVip: vip.isVip,
     vipPlan: vip.vipPlan,
     vipExpiresAt: vip.vipExpiresAt,
@@ -390,7 +359,7 @@ async function activateVip(userId, planId) {
         bonusCoins,
       },
       bonusCoinsAdded: bonusCoins,
-      coins: Number(caller.coins || 0),
+      coins: walletTotal(caller),
       message: `${plan.title} activated until ${expiresAt.toISOString().slice(0, 10)}.`,
     },
   };
@@ -691,127 +660,11 @@ async function editProfile(userId, {name, profile}) {
   return caller;
 }
 
-async function getDailyRewardStatus(userId) {
-  const caller = await findUserById(userId);
-  if (!caller) {
-    throw new Error('Caller not found.');
-  }
-
-  // Expire yesterday's unused reward coins on read.
-  if (caller.rewardCoinsDate && caller.rewardCoinsDate !== todayKey()) {
-    if (Number(caller.rewardCoins || 0) > 0) {
-      caller.rewardCoins = 0;
-      await caller.save();
-    }
-  }
-
-  const rewards = buildRewardsSnapshot(caller);
-  const checkIn = rewards.dailyCheckIn;
-  return {
-    claimedToday: checkIn.claimedToday,
-    canClaim: checkIn.canClaim,
-    rewardCoins: checkIn.rewardCoinsAmount,
-    currentRewardCoins: rewards.rewardCoins,
-    streak: checkIn.claimedDates.length,
-    lastClaimDate: checkIn.claimedDates[checkIn.claimedDates.length - 1] || null,
-    dayIndex: checkIn.dayIndex,
-    totalDays: checkIn.totalDays,
-    withinWindow: checkIn.withinWindow,
-    welcomeTalkMinutes: rewards.welcomeTalkMinutes,
-    welcomeTalkClaimed: rewards.welcomeTalkClaimed,
-    walletCoins: rewards.walletCoins,
-    rewardCoinsPerVideoMinute: rewards.rewardCoinsPerVideoMinute,
-    claimedDates: checkIn.claimedDates,
-  };
-}
-
 /**
  * Claim day's free check-in coins (NOT wallet coins).
  * Fresh 1600 each day; previous day's unused balance is replaced/expired.
  * Available only for 7 days from account creation.
  */
-async function claimDailyReward(userId) {
-  const caller = await findUserById(userId);
-  if (!caller) {
-    return {ok: false, message: 'Caller not found.'};
-  }
-
-  const today = todayKey();
-  const dayIndex = getCheckInDayIndex(caller.createdAt);
-  const totalDays = config.dailyCheckInDays;
-
-  if (dayIndex < 1 || dayIndex > totalDays) {
-    return {
-      ok: false,
-      message: `Daily check-in is only available for ${totalDays} days after signup.`,
-    };
-  }
-
-  const claimedDates = Array.isArray(caller.dailyCheckInClaimedDates)
-    ? [...caller.dailyCheckInClaimedDates]
-    : [];
-
-  if (claimedDates.includes(today)) {
-    return {ok: false, message: 'Daily check-in already claimed today.'};
-  }
-
-  const amount = config.dailyCheckInCoins;
-  claimedDates.push(today);
-  caller.dailyCheckInClaimedDates = claimedDates;
-  // Fresh daily balance — replaces any leftover from a previous day.
-  caller.rewardCoins = amount;
-  caller.rewardCoinsDate = today;
-  await caller.save();
-
-  const yesterday = todayKey(new Date(Date.now() - 86400000));
-  const prev = await DailyReward.findOne({userId});
-  const streak = prev?.lastClaimDate === yesterday ? (prev.streak || 0) + 1 : 1;
-
-  await DailyReward.findOneAndUpdate(
-    {userId},
-    {
-      userId,
-      lastClaimDate: today,
-      streak,
-      claimedDates,
-    },
-    {upsert: true, new: true, setDefaultsOnInsert: true},
-  );
-
-  const notificationService = require('./notification.service');
-  notificationService
-    .createForCaller({
-      callerId: userId,
-      type: 'daily_checkin',
-      title: 'Daily check-in claimed',
-      body: `${amount.toLocaleString('en-IN')} reward coins added for today.`,
-      data: {
-        rewardedCoins: amount,
-        dayIndex,
-        streak,
-      },
-    })
-    .catch(() => undefined);
-
-  return {
-    ok: true,
-    data: {
-      rewardedCoins: amount,
-      // Explicit: these are NOT wallet coins
-      rewardCoins: amount,
-      rewardCoinsDate: today,
-      walletCoins: caller.coins || 0,
-      coins: caller.coins || 0,
-      dayIndex,
-      totalDays,
-      streak,
-      claimedToday: true,
-      rewardCoinsPerVideoMinute: config.rewardCoinsPerVideoMinute,
-      message: `${amount} free reward coins added (valid today only).`,
-    },
-  };
-}
-
 /**
  * Claim welcome free talk minutes (NOT wallet coins).
  * One-time grant after registration.
@@ -845,7 +698,7 @@ async function claimWelcomeTalk(userId) {
     };
   }
 
-  const minutes = config.welcomeFreeMinutes;
+  const minutes = getPlatformNumber('welcomeFreeMinutes');
   caller.welcomeTalkMinutes = minutes;
   caller.welcomeTalkClaimed = true;
   await caller.save();
@@ -893,7 +746,7 @@ async function consumeWelcomeTalk(userId, minutesUsed = 1) {
             ? 'Free talk minutes are over. Calls will use wallet coins.'
             : 'You are out of free minutes and coins. Recharge to keep talking.',
         data: {
-          walletCoins: caller.coins || 0,
+          walletCoins: walletTotal(caller),
           welcomeTalkMinutes: after,
         },
         dedupeMinutes: 10,
@@ -908,7 +761,7 @@ async function consumeWelcomeTalk(userId, minutesUsed = 1) {
       welcomeTalkClaimed: true,
       exhausted: after <= 0,
       minutesUsed: Math.min(used, before),
-      walletCoins: caller.coins || 0,
+      walletCoins: walletTotal(caller),
     },
   };
 }
@@ -1194,7 +1047,7 @@ async function verifyRechargePayment(userId, payload) {
       data: {
         orderId: razorpayOrderId,
         coinsAdded: totalCoinsAdded,
-        coins: caller.coins,
+        coins: walletTotal(caller),
         level: getCallerLevelSnapshot(caller).level,
       },
     })
@@ -1210,7 +1063,7 @@ async function verifyRechargePayment(userId, payload) {
       coinsAdded: totalCoinsAdded,
       baseCoinsAdded: Number(order.coins || 0),
       bonusCoinsAdded: bonusCoins,
-      coins: caller.coins,
+      coins: walletTotal(caller),
       level: levelSnap.level,
       levelProgress: levelSnap.levelProgress,
       coinsToNextLevel: levelSnap.coinsToNext,
@@ -1373,8 +1226,6 @@ module.exports = {
   setPassword,
   updatePassword,
   editProfile,
-  getDailyRewardStatus,
-  claimDailyReward,
   claimWelcomeTalk,
   consumeWelcomeTalk,
   getRewardsStatus,
