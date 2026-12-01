@@ -62,6 +62,8 @@ const callerSchema = new mongoose.Schema(
      * Caller level = floor(lifetimeRechargedCoins / 5000) + 1 (max 10).
      */
     lifetimeRechargedCoins: {type: Number, default: 0},
+    /** Caller opt-out for the daily connection push notifications. */
+    pushNotificationsEnabled: {type: Boolean, default: true},
 
     /** Admin moderation — blocked callers cannot login or chat. */
     isBlocked: {type: Boolean, default: false, index: true},

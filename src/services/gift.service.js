@@ -407,6 +407,12 @@ async function creditShares(transaction, agentId) {
     },
   });
 
+  if (receiverInr > 0) {
+    await require('./withdrawalRules.service')
+      .ensureEligibility(transaction.receiverId)
+      .catch(() => undefined);
+  }
+
   return {receiverInr, agentInr, adminInr};
 }
 

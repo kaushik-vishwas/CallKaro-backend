@@ -3,6 +3,7 @@ const Receiver = require('../models/Receiver');
 const Withdrawal = require('../models/Withdrawal');
 const EarningLedger = require('../models/EarningLedger');
 const {config} = require('../config');
+const withdrawalRules = require('./withdrawalRules.service');
 
 const {getPlatformNumber} = require('./platformSettings.service');
 const feeRate = () => getPlatformNumber('withdrawFeeRate');
@@ -227,7 +228,8 @@ async function getWalletSummary(receiverId) {
     .slice(0, 40)
     .map(({createdAt, ...rest}) => rest);
 
-  const maxWithdrawable = Math.max(0, balanceInr - minBalanceInr());
+  const rulesState = await withdrawalRules.getReceiverState(receiverId);
+  const maxWithdrawable = rulesState ? rulesState.maxWithdrawableInr : 0;
   const {inrToCoins} = require('./earnings.service');
 
   return {
@@ -242,6 +244,7 @@ async function getWalletSummary(receiverId) {
       maxWithdrawable: Math.round(maxWithdrawable),
       feeRate: feeRate(),
       nextWithdrawDays: 0,
+      withdrawalRules: rulesState,
       bank: publicBank(receiver),
       breakdown: breakdown.map(item => ({
         ...item,
@@ -336,13 +339,9 @@ async function createWithdrawal(receiverId, amountInr) {
       status: 400,
     };
   }
-  const maxWithdrawable = Math.max(0, balanceInr - minBalanceInr());
-  if (fees.amountInr > maxWithdrawable) {
-    return {
-      ok: false,
-      message: `You can withdraw up to ₹${Math.round(maxWithdrawable).toLocaleString('en-IN')} (₹${minBalanceInr()} must remain).`,
-      status: 400,
-    };
+  const blocked = await withdrawalRules.checkWithdrawalAllowed(receiverId, fees.amountInr);
+  if (blocked) {
+    return {ok: false, message: blocked.message, status: blocked.status};
   }
 
   const pending = await Withdrawal.findOne({
@@ -437,21 +436,44 @@ async function verifyWithdrawalOtp(receiverId, withdrawalId, otp) {
     return {ok: false, message: 'Invalid OTP.', status: 400};
   }
 
-  const receiver = await Receiver.findOne({id: receiverId});
-  if (!receiver) {
-    return {ok: false, message: 'Receiver not found.', status: 404};
-  }
-
-  const balanceInr = Math.max(0, Number(receiver.walletBalance) || 0);
-  if (balanceInr < withdrawal.amountInr) {
+  // Atomic debit: succeeds only if the amount is still available
+  // (wallet balance minus locked holds). Concurrent requests cannot overdraw.
+  const debited = await Receiver.findOneAndUpdate(
+    {
+      id: receiverId,
+      $expr: {
+        $gte: [
+          {$subtract: ['$walletBalance', {$ifNull: ['$lockedBalanceInr', 0]}]},
+          withdrawal.amountInr,
+        ],
+      },
+    },
+    {$inc: {walletBalance: -withdrawal.amountInr}},
+    {returnDocument: 'after'},
+  ).lean();
+  if (!debited) {
     withdrawal.status = 'failed';
-    withdrawal.failureReason = 'Insufficient wallet balance';
+    withdrawal.failureReason = 'Insufficient available balance';
     await withdrawal.save();
-    return {ok: false, message: 'Insufficient wallet balance.', status: 400};
+    return {ok: false, message: 'Insufficient available balance.', status: 400};
   }
 
-  receiver.walletBalance = balanceInr - withdrawal.amountInr;
-  await receiver.save();
+  // Claim the withdrawal. If another request already moved it on, return the money.
+  const claimed = await Withdrawal.updateOne(
+    {id: withdrawal.id, status: 'otp_pending'},
+    {
+      $set: {
+        status: 'pending_review',
+        walletBalanceAfter: debited.walletBalance,
+        otpHash: '',
+        otpExpiresAt: null,
+      },
+    },
+  );
+  if (!claimed.modifiedCount) {
+    await Receiver.updateOne({id: receiverId}, {$inc: {walletBalance: withdrawal.amountInr}});
+    return {ok: false, message: 'This withdrawal was already processed.', status: 409};
+  }
 
   await EarningLedger.create({
     receiverId,
@@ -468,10 +490,9 @@ async function verifyWithdrawalOtp(receiverId, withdrawalId, otp) {
   }).catch(() => undefined);
 
   withdrawal.status = 'pending_review';
-  withdrawal.walletBalanceAfter = receiver.walletBalance;
+  withdrawal.walletBalanceAfter = debited.walletBalance;
   withdrawal.otpHash = '';
   withdrawal.otpExpiresAt = null;
-  await withdrawal.save();
 
   try {
     const notificationService = require('./notification.service');
@@ -490,7 +511,7 @@ async function verifyWithdrawalOtp(receiverId, withdrawalId, otp) {
   return {
     ok: true,
     withdrawal: publicWithdrawal(withdrawal),
-    walletBalance: Math.round(Number(receiver.walletBalance) || 0),
+    walletBalance: Math.round(Number(debited.walletBalance) || 0),
   };
 }
 

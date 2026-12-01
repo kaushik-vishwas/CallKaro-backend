@@ -16,6 +16,12 @@ const NUMBER_SETTINGS = {
   milestone30Coins: {seed: 50, min: 0, max: 1000000, integer: true},
   milestone60Coins: {seed: 100, min: 0, max: 1000000, integer: true},
   milestone120Coins: {seed: 150, min: 0, max: 1000000, integer: true},
+  // Receiver withdrawal rules (managed on the Withdrawal Rules tab).
+  withdrawSystemEnabled: {seed: 1, min: 0, max: 1, integer: true},
+  withdrawEligibilityCoins: {seed: 100000, min: 1, max: 1000000000, integer: true},
+  withdrawImmediatePct: {seed: 80, min: 0, max: 100, integer: true},
+  withdrawLockedPct: {seed: 20, min: 0, max: 100, integer: true},
+  withdrawLockHours: {seed: 24, min: 0, max: 8760, integer: true},
 };
 
 const TEXT_SETTINGS = {

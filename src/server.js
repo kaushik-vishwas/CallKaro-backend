@@ -23,6 +23,7 @@ function listLanIpv4() {
 async function start() {
   await connectMongo();
   await require('./services/adminRechargePacks.service').seedDefaultPacks();
+  await require('./services/rechargeOffer.service').seedDefaults();
   await require('./services/gift.service').seedDefaultGifts();
   const callRates = require('./services/callRates.service');
   await callRates.seedCallRates();
@@ -62,6 +63,20 @@ async function start() {
       console.error('[vipExpiryNotices]', err?.message || err),
     );
   }, 10 * 60_000).unref();
+  // Daily connection push notifications: plan, send, receipts, attribution.
+  const pushNotifications = require('./services/pushNotification.service');
+  setInterval(() => {
+    pushNotifications.tick().catch(err =>
+      console.error('[pushNotifications.tick]', err?.message || err),
+    );
+  }, 60_000).unref();
+  // Releases withdrawal holds once their waiting period has passed.
+  const withdrawalRules = require('./services/withdrawalRules.service');
+  setInterval(() => {
+    withdrawalRules.releaseDueHolds().catch(err =>
+      console.error('[withdrawalRules.release]', err?.message || err),
+    );
+  }, 60_000).unref();
   await ensureDemoAdmin();
   try {
     const earningsService = require('./services/earnings.service');

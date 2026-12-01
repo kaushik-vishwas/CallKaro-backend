@@ -591,6 +591,10 @@ async function recordReceiverProfileView(req, res) {
       req.auth.userId,
       receiverId,
     );
+    // Credit the visit to a daily connection notification, if one led here.
+    require('../services/pushNotification.service')
+      .markProfileVisit(req.auth.userId, receiverId)
+      .catch(() => undefined);
     return ok(res, data, 'Profile view recorded');
   } catch (error) {
     console.error('[caller.recordReceiverProfileView]', error);

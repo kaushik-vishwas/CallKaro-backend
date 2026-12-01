@@ -494,6 +494,9 @@ async function createWithdrawal(req, res) {
     );
   } catch (error) {
     console.error('[receiver.createWithdrawal]', error);
+    if (error?.code === 11000) {
+      return fail(res, 'You already have a withdrawal in progress.', 409);
+    }
     return fail(res, error.message || 'Failed to create withdrawal.', 500);
   }
 }

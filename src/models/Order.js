@@ -6,11 +6,13 @@ const orderSchema = new mongoose.Schema(
     userId: {type: String, required: true, index: true},
     purpose: {
       type: String,
-      enum: ['recharge', 'vip'],
+      enum: ['recharge', 'vip', 'recharge_offer'],
       default: 'recharge',
       index: true,
     },
     planId: {type: String, default: null},
+    /** Set for purpose 'recharge_offer': the RechargeOfferAttempt this order pays for. */
+    offerAttemptId: {type: String, default: null, index: true},
     amount: {type: Number, required: true},
     amountPaise: {type: Number, required: true},
     coins: {type: Number, default: 0},

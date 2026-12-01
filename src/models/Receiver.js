@@ -102,6 +102,11 @@ const receiverSchema = new mongoose.Schema(
     earnings: {type: Number, default: 0},
     /** Available wallet balance (INR). */
     walletBalance: {type: Number, default: 0},
+    /** Withdrawal eligibility: set once, when credited coins first reach the threshold. */
+    withdrawalEligibleAt: {type: Date, default: null},
+    withdrawalEligibleAmountInr: {type: Number, default: 0},
+    /** Sum of locked (not yet released) withdrawal holds, in INR. Always <= walletBalance. */
+    lockedBalanceInr: {type: Number, default: 0},
     /** Earnings awaiting clearance (INR). */
     pendingEarnings: {type: Number, default: 0},
     totalCalls: {type: Number, default: 0},

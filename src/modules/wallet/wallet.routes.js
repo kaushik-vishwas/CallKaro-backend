@@ -1,6 +1,7 @@
 const express = require('express');
 const callerController = require('../../controllers/caller.controller');
 const rewardCampaignController = require('../../controllers/rewardCampaign.controller');
+const rechargeOfferController = require('../../controllers/rechargeOffer.controller');
 const {authRequired} = require('../../middleware/auth');
 
 const router = express.Router();
@@ -49,6 +50,12 @@ router.get(
 router.get('/recharge-packs', authRequired, callerController.rechargePacks);
 router.post('/recharge/create-order', authRequired, callerController.createOrder);
 router.post('/recharge/verify-payment', authRequired, callerController.verifyPayment);
+router.get('/recharge-offers', authRequired, rechargeOfferController.callerOfferState);
+router.post(
+  '/recharge-offers/create-order',
+  authRequired,
+  rechargeOfferController.callerCreateOfferOrder,
+);
 router.get('/vip-status', authRequired, callerController.vipStatus);
 router.post('/vip/create-order', authRequired, callerController.createVipOrder);
 router.post('/vip/verify-payment', authRequired, callerController.verifyVipPayment);

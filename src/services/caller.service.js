@@ -952,6 +952,14 @@ async function verifyRechargePayment(userId, payload) {
   if (!order) {
     return {ok: false, message: 'Order not found.'};
   }
+  if (order.purpose === 'recharge_offer') {
+    return require('./rechargeOffer.service').verifyOfferPayment(
+      userId,
+      order,
+      {razorpayPaymentId, razorpaySignature},
+      verifyRazorpaySignature,
+    );
+  }
   if (order.status === 'paid') {
     if (order.purpose === 'vip') {
       const vip = getVipSnapshot(await findUserById(userId));
@@ -1180,37 +1188,64 @@ async function listDiscoverReceivers(callerId) {
   ]);
 
   const mapped = await Promise.all(
-    receivers.map(async receiver => {
-      const identity = await getCallerFacingIdentity(receiver);
-      const rates = coinRatesForLevel(receiver.level);
-      const languages = Array.isArray(receiver.languages)
-        ? receiver.languages
-        : [];
-
-      return {
-        id: receiver.id,
-        name: identity.name,
-        age: receiver.age,
-        location: languages[0] || 'India',
-        imageUrl: identity.imageUrl || '',
-        images: identity.photos,
-        videoUrl: identity.videoUrl || '',
-        videoThumb: identity.videoThumb || '',
-        status: derivePresence(receiver, {busyIds, connectedIds}),
-        isVip: Number(receiver.level) >= 3,
-        isVerified: true,
-        languages,
-        bio: identity.bio || '',
-        level: receiver.level,
-        followers: Math.max(0, Number(receiver.followers) || 0),
-        profileViews: Math.max(0, Number(receiver.profileViews) || 0),
-        isFollowing: followingIds.has(receiver.id),
-        ...rates,
-      };
-    }),
+    receivers.map(receiver =>
+      buildDiscoverItem(receiver, {followingIds, busyIds, connectedIds}),
+    ),
   );
 
   return mapped.filter(item => item.imageUrl);
+}
+
+/** One discover-card item for a receiver. Shared by the discover list and the push profile card. */
+async function buildDiscoverItem(receiver, {followingIds, busyIds, connectedIds}) {
+  const {getCallerFacingIdentity} = require('./receiver.service');
+  const identity = await getCallerFacingIdentity(receiver);
+  const rates = coinRatesForLevel(receiver.level);
+  const languages = Array.isArray(receiver.languages) ? receiver.languages : [];
+  return {
+    id: receiver.id,
+    name: identity.name,
+    age: receiver.age,
+    location: languages[0] || 'India',
+    imageUrl: identity.imageUrl || '',
+    images: identity.photos,
+    videoUrl: identity.videoUrl || '',
+    videoThumb: identity.videoThumb || '',
+    status: derivePresence(receiver, {busyIds, connectedIds}),
+    isVip: Number(receiver.level) >= 3,
+    isVerified: true,
+    languages,
+    bio: identity.bio || '',
+    level: receiver.level,
+    followers: Math.max(0, Number(receiver.followers) || 0),
+    profileViews: Math.max(0, Number(receiver.profileViews) || 0),
+    isFollowing: followingIds.has(receiver.id),
+    ...rates,
+  };
+}
+
+const DISCOVER_SELECT_FIELDS =
+  'id name age gender level status bio languages photos proxyProfile earnings totalCalls totalHours followers profileViews isOnline updatedAt activatedAt onlineMinutes peakOnlineMinutes answeredCalls missedCalls';
+
+/** Discover-card item for one active receiver, or null when it is not discoverable. */
+async function getDiscoverReceiverCard(callerId, receiverId) {
+  const receiver = await Receiver.findOne({id: receiverId, status: 'active'})
+    .select(DISCOVER_SELECT_FIELDS)
+    .lean();
+  if (!receiver) return null;
+  const callService = require('./call.service');
+  const followService = require('./follow.service');
+  const {getConnectedReceiverIds} = require('../realtime/io');
+  const [followingIds, busyIds] = await Promise.all([
+    followService.getFollowingReceiverIds(callerId, [receiverId]),
+    callService.getBusyReceiverIds([receiverId]),
+  ]);
+  const item = await buildDiscoverItem(receiver, {
+    followingIds,
+    busyIds,
+    connectedIds: getConnectedReceiverIds(),
+  });
+  return item.imageUrl ? item : null;
 }
 
 module.exports = {
@@ -1236,6 +1271,7 @@ module.exports = {
   getVipStatus,
   activateVip,
   listDiscoverReceivers,
+  getDiscoverReceiverCard,
   recordTalkTimeAndUnlockMilestones,
   getMilestonesStatus,
   claimTalkMilestone,

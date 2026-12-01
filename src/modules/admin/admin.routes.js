@@ -18,6 +18,9 @@ const adminAnnouncementsController = require('../../controllers/adminAnnouncemen
 const adminCallRatesController = require('../../controllers/adminCallRates.controller');
 const adminGiftsController = require('../../controllers/adminGifts.controller');
 const rewardCampaignController = require('../../controllers/rewardCampaign.controller');
+const rechargeOfferController = require('../../controllers/rechargeOffer.controller');
+const pushController = require('../../controllers/pushNotification.controller');
+const withdrawalRulesController = require('../../controllers/adminWithdrawalRules.controller');
 
 const router = express.Router();
 
@@ -317,6 +320,57 @@ router.get(
   '/reward-campaigns/:id/callers/:callerId',
   adminAuthRequired,
   rewardCampaignController.adminCallerHistory,
+);
+
+router.get('/withdrawal-rules', adminAuthRequired, withdrawalRulesController.getRules);
+router.put('/withdrawal-rules', adminAuthRequired, withdrawalRulesController.updateRules);
+router.get('/withdrawal-rules/receivers', adminAuthRequired, withdrawalRulesController.listReceivers);
+router.get('/withdrawal-rules/receivers/:receiverId', adminAuthRequired, withdrawalRulesController.receiverDetail);
+
+router.get('/push/settings', adminAuthRequired, pushController.adminGetSettings);
+router.put('/push/settings', adminAuthRequired, pushController.adminUpdateSettings);
+router.get('/push/report', adminAuthRequired, pushController.adminReport);
+router.get('/push/deliveries', adminAuthRequired, pushController.adminDeliveries);
+
+router.get(
+  '/recharge-offers',
+  adminAuthRequired,
+  rechargeOfferController.adminOverview,
+);
+router.patch(
+  '/recharge-offers/settings',
+  adminAuthRequired,
+  rechargeOfferController.adminUpdateSettings,
+);
+router.post(
+  '/recharge-offers/offers',
+  adminAuthRequired,
+  rechargeOfferController.adminCreateOffer,
+);
+router.patch(
+  '/recharge-offers/offers/:id',
+  adminAuthRequired,
+  rechargeOfferController.adminUpdateOffer,
+);
+router.delete(
+  '/recharge-offers/offers/:id',
+  adminAuthRequired,
+  rechargeOfferController.adminDeleteOffer,
+);
+router.get(
+  '/recharge-offers/stats',
+  adminAuthRequired,
+  rechargeOfferController.adminStats,
+);
+router.get(
+  '/recharge-offers/callers',
+  adminAuthRequired,
+  rechargeOfferController.adminCallers,
+);
+router.get(
+  '/recharge-offers/callers/:callerId',
+  adminAuthRequired,
+  rechargeOfferController.adminCallerHistory,
 );
 
 router.get(

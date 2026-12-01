@@ -50,6 +50,15 @@ const withdrawalSchema = new mongoose.Schema(
 );
 
 withdrawalSchema.index({receiverId: 1, createdAt: -1});
+// At most one open withdrawal per receiver (guards against double submits).
+withdrawalSchema.index(
+  {receiverId: 1},
+  {
+    unique: true,
+    name: 'open_withdrawal_per_receiver',
+    partialFilterExpression: {status: {$in: ['otp_pending', 'pending_review']}},
+  },
+);
 
 module.exports = mongoose.model('Withdrawal', withdrawalSchema);
 module.exports.WITHDRAWAL_STATUSES = WITHDRAWAL_STATUSES;

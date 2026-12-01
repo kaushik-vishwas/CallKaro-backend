@@ -19,6 +19,8 @@ function createCallerCompatibilityRouter() {
   router.use(walletRoutes);
   // Explicit support mount (apps call /api/caller/support/*)
   router.use(callerSupportRoutes);
+  // Daily connection push: device tokens, preferences, clicks, receiver card
+  router.use(require('./push/push.routes'));
   // Caller app install tracking (public; POST /api/caller/app-install)
   router.use(require('./installs/installs.routes'));
   // Call / payment failure reports (POST /api/caller/failures)

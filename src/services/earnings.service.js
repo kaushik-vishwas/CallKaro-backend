@@ -101,6 +101,11 @@ async function creditReceiverFromCoins({
     },
   });
 
+  // Eligibility is checked after the ledger row exists, so the new coins count.
+  await require('./withdrawalRules.service')
+    .ensureEligibility(receiverId)
+    .catch(() => undefined);
+
   return {
     ok: true,
     amountInr,
