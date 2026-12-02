@@ -54,6 +54,7 @@ function genderLabel(gender) {
  *   rejected → 'blocked' (admin block) or 'rejected' (KYC rejection).
  */
 function receiverStage(receiver) {
+  if (receiver?.deletedAt) return 'deleted';
   const s = receiver?.status;
   if (s === 'draft') return 'draft';
   if (s === 'pending_onboarding' || s === 'pending_review' || s === 'agent_approved') return 'pending';

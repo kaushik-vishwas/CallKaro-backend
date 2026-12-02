@@ -70,6 +70,13 @@ async function start() {
       console.error('[pushNotifications.tick]', err?.message || err),
     );
   }, 60_000).unref();
+  // Carries out receiver account deletions after their 72-hour window.
+  const receiverAccountDeletion = require('./services/receiverAccountDeletion.service');
+  setInterval(() => {
+    receiverAccountDeletion.finalizeDueDeletions().catch(err =>
+      console.error('[receiverAccountDeletion]', err?.message || err),
+    );
+  }, 5 * 60_000).unref();
   // Releases withdrawal holds once their waiting period has passed.
   const withdrawalRules = require('./services/withdrawalRules.service');
   setInterval(() => {

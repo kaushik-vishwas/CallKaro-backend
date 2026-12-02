@@ -554,6 +554,7 @@ module.exports = {
   verifyWithdrawalOtp,
   getWithdrawal,
   resendOtp,
+  publicBank,
   calcFee,
   feeRate,
   minBalanceInr,

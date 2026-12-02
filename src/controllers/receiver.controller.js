@@ -304,7 +304,7 @@ async function requestAccountDeletion(req, res) {
         deletionRequestedAt: result.receiver.deletionRequestedAt,
         deletionReason: result.receiver.deletionReason,
       },
-      'Account deletion requested. Our team will contact you.',
+      'Account deletion scheduled. Your account will be deleted in 72 hours and your wallet balance will be paid out to your bank account.',
     );
   } catch (error) {
     console.error('[receiver.requestAccountDeletion]', error);

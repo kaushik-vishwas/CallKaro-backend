@@ -741,6 +741,9 @@ async function login(email, password) {
   if (!match) {
     return {ok: false, message: 'Invalid email or password.'};
   }
+  if (receiver.deletedAt) {
+    return {ok: false, message: 'This account has been deleted.'};
+  }
 
   return {ok: true, receiver};
 }
@@ -840,16 +843,40 @@ async function updateNotificationPreferences(receiverId, payload = {}) {
   return {ok: true, preferences: next};
 }
 
+const DELETION_MIN_ACCOUNT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const DELETION_DELAY_MS = 72 * 60 * 60 * 1000;
+
 async function requestAccountDeletion(receiverId, reason = '') {
   const receiver = await findById(receiverId);
   if (!receiver) {
     return {ok: false, message: 'Receiver not found.', status: 404};
   }
+  if (receiver.deletedAt) {
+    return {ok: false, message: 'This account has already been deleted.', status: 410};
+  }
+  if (receiver.deletionRequestedAt) {
+    return {
+      ok: false,
+      message: 'Account deletion is already scheduled.',
+      status: 409,
+    };
+  }
+  const joinedAt = receiver.createdAt ? new Date(receiver.createdAt).getTime() : Date.now();
+  const eligibleAt = new Date(joinedAt + DELETION_MIN_ACCOUNT_AGE_MS);
+  if (Date.now() < eligibleAt.getTime()) {
+    return {
+      ok: false,
+      message: `You can request account deletion after ${eligibleAt.toLocaleDateString('en-IN')} (one month after joining).`,
+      status: 403,
+    };
+  }
   const trimmed = String(reason || '').trim();
   if (!trimmed) {
     return {ok: false, message: 'Please select a reason for deletion.'};
   }
-  receiver.deletionRequestedAt = new Date();
+  const now = new Date();
+  receiver.deletionRequestedAt = now;
+  receiver.deletionScheduledAt = new Date(now.getTime() + DELETION_DELAY_MS);
   receiver.deletionReason = trimmed.slice(0, 200);
   receiver.isOnline = false;
   await require('./receiverOnlineSession.service').trackOffline(receiver.id);
