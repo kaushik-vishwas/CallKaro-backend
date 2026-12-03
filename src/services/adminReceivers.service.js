@@ -5,8 +5,8 @@ const EarningLedger = require('../models/EarningLedger');
 const Call = require('../models/Call');
 const storageService = require('./storage.service');
 
-const COMMISSION_RATE = 0.4;
-const REVENUE_MULTIPLIER = 2.5;
+const {agentShareRate} = require('./callSplit.service');
+const {grossByReceiver, grossTotal, monthlyGrossTrend} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
 
 function formatDateLabel(date) {
@@ -98,13 +98,13 @@ function derivePresence(receiver) {
   return receiver.isOnline === true ? 'online' : 'offline';
 }
 
-function moneyFromEarnings(earnings) {
+function moneyFromEarnings(earnings, grossRevenue = 0) {
   const e = Number(earnings) || 0;
   return {
     earnings: e,
-    revenue: Math.round(e * REVENUE_MULTIPLIER),
+    revenue: Math.round(grossRevenue),
     coinsEarned: coinValue.inrToCoins(e),
-    agentCommission: Math.round(e * COMMISSION_RATE),
+    agentCommission: Math.round(e * agentShareRate()),
   };
 }
 
@@ -174,8 +174,8 @@ function withSourceBreakdown(item, sourceInr) {
   };
 }
 
-function toListItem(receiver, agent, rank, topPerformer) {
-  const money = moneyFromEarnings(receiver.earnings);
+function toListItem(receiver, agent, rank, topPerformer, grossRevenue = 0) {
+  const money = moneyFromEarnings(receiver.earnings, grossRevenue);
   const agentCode = agent?.agentCode
     ? agent.agentCode.startsWith('#')
       ? agent.agentCode
@@ -265,6 +265,7 @@ async function listReceivers({
   }
 
   const all = await Receiver.find(filter).sort({earnings: -1, createdAt: -1}).lean();
+  const grossMap = await grossByReceiver({receiverIds: all.map(r => r.id)});
   const agentsMap = await loadAgentsMap(all.map(r => r.agentId));
 
   const earningsCutoff =
@@ -279,6 +280,7 @@ async function listReceivers({
       agentsMap.get(receiver.agentId),
       index + 1,
       topPerformer,
+      grossMap.get(receiver.id) || 0,
     );
   });
 
@@ -342,7 +344,17 @@ async function getReceiverStats() {
   const onlineNow = active.filter(r => derivePresence(r) === 'online').length;
   const offline = Math.max(0, totalReceivers - onlineNow);
   const totalEarnings = earningsAgg[0]?.totalEarnings || 0;
-  const totalRevenue = Math.round(totalEarnings * REVENUE_MULTIPLIER);
+  const totalRevenue = Math.round(await grossTotal());
+  const withdrawalAgg = await Withdrawal.aggregate([
+    {$match: {status: {$in: ['paid', 'pending_review', 'approved', 'otp_pending']}}},
+    {$group: {
+      _id: null,
+      paid: {$sum: {$cond: [{$eq: ['$status', 'paid']}, {$ifNull: ['$amountInr', 0]}, 0]}},
+      pending: {$sum: {$cond: [{$ne: ['$status', 'paid']}, {$ifNull: ['$amountInr', 0]}, 0]}},
+    }},
+  ]);
+  const earningsPaid = Math.round(Number(withdrawalAgg[0]?.paid) || 0);
+  const pendingWd = Math.round(Number(withdrawalAgg[0]?.pending) || 0);
 
   return {
     totalReceivers,
@@ -352,12 +364,11 @@ async function getReceiverStats() {
     blocked: suspended,
     totalRevenue,
     totalEarnings,
-    // Withdrawals not modeled — soft placeholders from earnings split
-    earningsPaid: Math.round(totalEarnings * 0.66),
-    pendingWd: Math.round(totalEarnings * 0.1),
+    earningsPaid,
+    pendingWd,
     totalRevenueLabel: formatInrCompact(totalRevenue),
-    earningsPaidLabel: formatInrCompact(Math.round(totalEarnings * 0.66)),
-    pendingWdLabel: formatInrCompact(Math.round(totalEarnings * 0.1)),
+    earningsPaidLabel: formatInrCompact(earningsPaid),
+    pendingWdLabel: formatInrCompact(pendingWd),
   };
 }
 
@@ -452,12 +463,13 @@ async function getReceiverDetail(id) {
 
   const agentsMap = await loadAgentsMap([receiver.agentId]);
   const agent = agentsMap.get(receiver.agentId);
+  const grossRevenue = (await grossByReceiver({receiverIds: [receiver.id]})).get(receiver.id) || 0;
   const sourceMap = await giftAndChatInrByReceiver([receiver.id]);
   const listItem = withSourceBreakdown(
-    toListItem(receiver, agent, rank, topPerformer),
+    toListItem(receiver, agent, rank, topPerformer, grossRevenue),
     sourceMap.get(receiver.id),
   );
-  const money = moneyFromEarnings(receiver.earnings);
+  const money = moneyFromEarnings(receiver.earnings, grossRevenue);
 
   const [withdrawals, paidAgg] = await Promise.all([
     listReceiverWithdrawals(receiver.id, {limit: 20}),
@@ -478,29 +490,16 @@ async function getReceiverDetail(id) {
       ? Number(receiver.walletBalance) || 0
       : Math.max(0, Math.round(money.earnings - withdrawnAmount));
 
-  const months = [];
-  for (let i = 5; i >= 0; i -= 1) {
-    const d = new Date();
-    d.setMonth(d.getMonth() - i);
-    months.push({
-      key: `${d.getFullYear()}-${d.getMonth()}`,
-      month: d.toLocaleString('en-US', {month: 'short'}),
-      value: 0,
-    });
-  }
-  const created = new Date(receiver.createdAt || Date.now());
-  const key = `${created.getFullYear()}-${created.getMonth()}`;
-  const bucket = months.find(m => m.key === key);
-  if (bucket) bucket.value = money.revenue;
+  const revenueTrend = await monthlyGrossTrend({receiverIds: [receiver.id], months: 6});
 
-  const trendSum = months.reduce((s, m) => s + m.value, 0);
-  const revenueTrend = months.map((m, index) => ({
-    month: m.month,
-    value:
-      trendSum > 0
-        ? m.value
-        : Math.round((money.revenue / 6) * (0.5 + index * 0.12)),
-  }));
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+  const [callsThisMonth, completedThisMonth, missedThisMonth] = await Promise.all([
+    Call.countDocuments({receiverId: receiver.id, createdAt: {$gte: monthStart}}),
+    Call.countDocuments({receiverId: receiver.id, status: 'ended', createdAt: {$gte: monthStart}}),
+    Call.countDocuments({receiverId: receiver.id, status: 'missed', createdAt: {$gte: monthStart}}),
+  ]);
 
   const kyc = await buildKycPayload(receiver);
   const onlineHours = Number((Number(receiver.totalHours) || 0).toFixed(2));
@@ -515,9 +514,9 @@ async function getReceiverDetail(id) {
       availableBalance,
       withdrawnAmount,
       performance: {
-        callsThisMonth: Math.round((receiver.totalCalls || 0) * 0.14),
-        completed: Math.round((receiver.totalCalls || 0) * 0.85),
-        missed: Math.round((receiver.totalCalls || 0) * 0.1),
+        callsThisMonth,
+        completed: completedThisMonth,
+        missed: missedThisMonth,
         onlineHours,
       },
       revenueTrend,

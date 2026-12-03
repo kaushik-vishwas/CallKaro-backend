@@ -11,17 +11,13 @@ const {getActiveUserMetrics} = require('./activeUsers.service');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_BUCKETS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
 
-function realPaidOrderFilter(extra = {}) {
-  return {
-    status: 'paid',
-    razorpayPaymentId: {
-      $type: 'string',
-      $ne: '',
-      $not: /^pay_test_/i,
-    },
-    ...extra,
-  };
+const {realPaidOrderFilter, paidAdminShareStages, financialTotals} = require('./revenue.service');
+const {inrToCoins: toCoins} = require('./coinValue.service');
+
+function coinsLabel(n) {
+  return Math.round(n).toLocaleString('en-IN') + ' coins';
 }
+const EarningLedger = require('../models/EarningLedger');
 
 function formatCompact(value) {
   const n = Number(value) || 0;
@@ -103,29 +99,24 @@ function paidInRange(since) {
 async function buildRevenueSeries(days = 7) {
   const since = rangeStart(days);
   const hourly = days === 1;
-  const rows = await Order.aggregate([
-    {$match: paidInRange(since)},
-    {
-      $project: {
-        amount: {$ifNull: ['$amount', 0]},
-        when: {$ifNull: ['$paidAt', '$createdAt']},
-      },
-    },
+  // Admin earnings only: the admin share of each call, gift and chat (meta.adminInr).
+  const rows = await EarningLedger.aggregate([
+    ...paidAdminShareStages({from: since}),
     {
       $group: {
         _id: {
           $dateToString: {
             format: hourly ? '%H' : '%Y-%m-%d',
-            date: '$when',
+            date: '$createdAt',
             timezone: TZ,
           },
         },
-        total: {$sum: '$amount'},
+        total: {$sum: '$meta.adminInr'},
       },
     },
   ]);
 
-  const byKey = new Map(rows.map(r => [r._id, Number(r.total) || 0]));
+  const byKey = new Map(rows.map(r => [r._id, toCoins(Number(r.total) || 0)]));
   const series = [];
 
   if (hourly) {
@@ -417,9 +408,9 @@ async function buildKpis(days) {
     }),
     Receiver.countDocuments({status: 'agent_approved'}),
     getActiveUserMetrics(days),
-    Order.aggregate([
-      {$match: paidInRange(since)},
-      {$group: {_id: null, total: {$sum: {$ifNull: ['$amount', 0]}}}},
+    EarningLedger.aggregate([
+      ...paidAdminShareStages({from: since}),
+      {$group: {_id: null, total: {$sum: '$meta.adminInr'}}},
     ]),
     Withdrawal.aggregate([
       {
@@ -452,6 +443,7 @@ async function buildKpis(days) {
   // Downloads: first-time Caller app installs from Google Play, one per
   // device (see appInstall.service). Receiver APK installs never count.
   const downloads = playInstallsTotal;
+  const fin = await financialTotals(since);
   const {dau, wau, mau} = activeUsers;
   const rangeHint = days === 1 ? 'today' : `in last ${days} days`;
 
@@ -506,14 +498,46 @@ async function buildKpis(days) {
     },
     {
       id: 'revenue',
-      label: 'Revenue',
-      value: formatInrCompact(rangeRevenue),
+      label: 'Actual Admin Earnings',
+      value: coinsLabel(toCoins(rangeRevenue)),
+      hint: 'Paid transactions only',
       trend: rangeRevenue > 0 ? 'up' : undefined,
     },
     {
       id: 'withdrawals',
       label: 'Withdrawals',
-      value: formatInrCompact(withdrawalsTotal),
+      value: coinsLabel(toCoins(withdrawalsTotal)),
+    },
+    {
+      id: 'commission_earnings',
+      label: 'Commission Earnings',
+      value: coinsLabel(fin.commission),
+      hint: 'Admin share of paid calls and gifts only',
+    },
+    {
+      id: 'retained_coins',
+      label: 'Platform Retained Coins',
+      value: coinsLabel(fin.retainedCoins),
+      hint: 'Caller-spent, not in the split',
+    },
+    {
+      id: 'withdrawal_fees',
+      label: 'Withdrawal Platform Fees',
+      value: coinsLabel(fin.withdrawalFees),
+      hint: 'Fees on paid withdrawals',
+    },
+    {
+      id: 'free_talk_cost',
+      label: 'Receiver Free Talk Coins',
+      value: coinsLabel(fin.receiverFreeCoins),
+      hint: 'Coins receivers earned from free welcome minutes',
+      tone: 'danger',
+    },
+    {
+      id: 'recharged_coins',
+      label: 'Total Recharged Coins',
+      value: coinsLabel(fin.rechargedCoins),
+      hint: 'Paid recharges only (no bonus, promo or free)',
     },
     {
       id: 'call_failure',
@@ -654,7 +678,11 @@ async function getIdleReceivers({days = 7, page = 1, limit = 10} = {}) {
   // Every active receiver is listed (0 idle when they weren't online), plus
   // anyone else who has online time in the range (e.g. suspended since).
   const activeIds = await Receiver.distinct('id', {status: 'active'});
-  const candidateIds = new Set([...activeIds, ...online.keys()]);
+  // Only receivers that still exist: sessions of deleted receivers must not show up.
+  const existingIds = new Set(await Receiver.distinct('id'));
+  const candidateIds = new Set(
+    [...activeIds, ...online.keys()].filter(id => existingIds.has(id)),
+  );
 
   const rows = [];
   for (const receiverId of candidateIds) {

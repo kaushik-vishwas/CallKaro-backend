@@ -1,6 +1,7 @@
 const Withdrawal = require('../models/Withdrawal');
 const Receiver = require('../models/Receiver');
 const Order = require('../models/Order');
+const {realPaidOrderFilter} = require('./revenue.service');
 
 function formatInrCompact(value) {
   const n = Number(value) || 0;
@@ -128,12 +129,9 @@ async function getWithdrawalStats() {
         {$match: {status: 'paid'}},
         {$group: {_id: null, total: {$sum: {$ifNull: ['$amountInr', 0]}}}},
       ]),
-      Order.countDocuments({
-        status: 'paid',
-        purpose: 'vip',
-      }),
+      Order.countDocuments(realPaidOrderFilter({purpose: 'vip'})),
       Order.aggregate([
-        {$match: {status: 'paid'}},
+        {$match: realPaidOrderFilter()},
         {$group: {_id: null, total: {$sum: {$ifNull: ['$amount', 0]}}}},
       ]),
     ]);

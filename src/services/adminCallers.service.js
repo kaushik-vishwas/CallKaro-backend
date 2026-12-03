@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const Caller = require('../models/Caller');
 const Call = require('../models/Call');
 const Order = require('../models/Order');
+const {realPaidOrderFilter} = require('./revenue.service');
 const {SupportTicket} = require('../models/SupportTicket');
 const UserReport = require('../models/UserReport');
 
@@ -293,7 +294,7 @@ async function getCallerStats() {
     Caller.countDocuments({isBlocked: true}),
     Caller.countDocuments({isSuspended: true, isBlocked: {$ne: true}}),
     Order.aggregate([
-      {$match: {status: 'paid'}},
+      {$match: realPaidOrderFilter()},
       {
         $group: {
           _id: null,
@@ -384,7 +385,11 @@ async function getCallerDetail(id) {
   const purchased = recharge.coinsPurchased || 0;
   const currentBalance = caller.coins || 0;
   const consumed = Math.max(0, purchased - currentBalance);
-  const bonus = Math.max(0, Math.round(purchased * 0.05));
+  const bonusAgg = await Order.aggregate([
+    {$match: realPaidOrderFilter({userId: caller.id})},
+    {$group: {_id: null, bonus: {$sum: '$bonusCoins'}}},
+  ]);
+  const bonus = Number(bonusAgg[0]?.bonus) || 0;
   const avgDurationSecs =
     calls.completed > 0 ? calls.talkSeconds / calls.completed : 0;
 

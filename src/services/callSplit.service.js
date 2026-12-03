@@ -73,8 +73,18 @@ async function updateCallSplit(input = {}) {
   return refreshCallSplit();
 }
 
+/**
+ * Agent share as a fraction of the receiver's share, from the admin-set split.
+ * Admin screens use this instead of a fixed rate: agentPercent / receiverPercent.
+ */
+function agentShareRate() {
+  const pct = getCallSplit();
+  return pct.receiverPercent > 0 ? pct.agentPercent / pct.receiverPercent : 0;
+}
+
 module.exports = {
   getCallSplit,
+  agentShareRate,
   seedCallSplit,
   refreshCallSplit,
   updateCallSplit,

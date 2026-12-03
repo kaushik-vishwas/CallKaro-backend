@@ -339,15 +339,25 @@ async function getReceiverStats(agentId) {
   const active = receivers.filter(r => r.status === 'active').length;
   const totalCalls = receivers.reduce((sum, r) => sum + (r.totalCalls || 0), 0);
   const totalEarnings = receivers.reduce((sum, r) => sum + (r.earnings || 0), 0);
+  const pending = receivers.filter(r => r.status === 'pending_review').length;
+  const approved = receivers.filter(r => ['agent_approved', 'active'].includes(r.status)).length;
+  const {grossSum} = require('./revenue.service');
+  const revenue = await grossSum({receiverIds: receivers.map(r => r.id)});
 
   return {
     total,
     active,
     totalCalls,
     totalEarnings,
+    pending,
+    approved,
+    revenue,
     stats: [
       {id: 'total', label: 'Total Receivers', value: String(total)},
+      {id: 'pending', label: 'Pending Profiles', value: String(pending)},
+      {id: 'approved', label: 'Approved', value: String(approved)},
       {id: 'active', label: 'Active', value: String(active)},
+      {id: 'revenue', label: 'Revenue Generated', value: '₹' + Math.round(revenue).toLocaleString('en-IN')},
       {
         id: 'calls',
         label: 'Total Calls',

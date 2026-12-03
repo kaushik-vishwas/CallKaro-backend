@@ -4,10 +4,9 @@ const {v4: uuidv4} = require('uuid');
 const Agent = require('../models/Agent');
 const Receiver = require('../models/Receiver');
 
-const COMMISSION_RATE = 0.4;
-const REVENUE_MULTIPLIER = 2.5;
+const {agentShareRate} = require('./callSplit.service');
+const {grossByReceiver, grossSum} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
-const PENDING_RATE = 0.19;
 
 function formatDateLabel(date) {
   if (!date) return '';
@@ -90,11 +89,22 @@ async function getReceiverMetricsByAgentIds(agentIds) {
     },
   ]);
 
+  const agentReceivers = agentIds.length
+    ? await Receiver.find({agentId: {$in: agentIds}}).select('id agentId pendingEarnings').lean()
+    : [];
+  const grossMap = await grossByReceiver({receiverIds: agentReceivers.map(r => r.id)});
+  const grossByAgent = new Map();
+  const pendingByAgent = new Map();
+  for (const r of agentReceivers) {
+    grossByAgent.set(r.agentId, (grossByAgent.get(r.agentId) || 0) + (grossMap.get(r.id) || 0));
+    pendingByAgent.set(r.agentId, (pendingByAgent.get(r.agentId) || 0) + (Number(r.pendingEarnings) || 0));
+  }
+
   const map = new Map();
   for (const row of rows) {
     const earnings = row.earnings || 0;
-    const revenue = Math.round(earnings * REVENUE_MULTIPLIER);
-    const commission = Math.round(earnings * COMMISSION_RATE);
+    const revenue = Math.round(grossByAgent.get(row._id) || 0);
+    const commission = Math.round(earnings * agentShareRate());
     map.set(row._id, {
       receivers: row.receivers || 0,
       activeReceivers: row.activeReceivers || 0,
@@ -103,7 +113,7 @@ async function getReceiverMetricsByAgentIds(agentIds) {
       earnings,
       revenue,
       commission,
-      pending: Math.round(commission * PENDING_RATE),
+      pending: Math.round((pendingByAgent.get(row._id) || 0) * agentShareRate()),
       totalCalls: row.totalCalls || 0,
     });
   }
@@ -398,6 +408,22 @@ async function getAgentDetail(id) {
     .limit(20)
     .lean();
 
+  const ownReceiverIds = (await Receiver.find({agentId: agent.id}).select('id').lean()).map(r => r.id);
+  const onlineNowCount = await Receiver.countDocuments({agentId: agent.id, status: 'active', isOnline: true});
+  const dayMs = 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const grossLast30 = await grossSum({receiverIds: ownReceiverIds, from: new Date(nowMs - 30 * dayMs)});
+  const grossPrev30 = await grossSum({
+    receiverIds: ownReceiverIds,
+    from: new Date(nowMs - 60 * dayMs),
+    to: new Date(nowMs - 30 * dayMs),
+  });
+  const growthPct =
+    grossPrev30 > 0
+      ? Math.round(((grossLast30 - grossPrev30) / grossPrev30) * 100)
+      : grossLast30 > 0 ? 100 : 0;
+
+  const receiverGross = await grossByReceiver({receiverIds: receivers.map(r => r.id)});
   const listItem = toListItem(agent, metrics, rank);
 
   // Commission figures are real: agent share (40%) of the receivers' earnings
@@ -436,7 +462,7 @@ async function getAgentDetail(id) {
     ledgerByMonth.map(row => [row._id, Number(row.total) || 0]),
   );
   const totalEarnedInr = Math.round(
-    [...monthTotals.values()].reduce((s, v) => s + v, 0) * COMMISSION_RATE,
+    [...monthTotals.values()].reduce((s, v) => s + v, 0) * agentShareRate(),
   );
 
   const earningsTrend = [];
@@ -447,17 +473,17 @@ async function getAgentDetail(id) {
     const key = d.toLocaleDateString('en-CA', {timeZone: 'Asia/Kolkata'}).slice(0, 7);
     earningsTrend.push({
       month: d.toLocaleString('en-US', {month: 'short', timeZone: 'Asia/Kolkata'}),
-      value: Math.round((monthTotals.get(key) || 0) * COMMISSION_RATE),
+      value: Math.round((monthTotals.get(key) || 0) * agentShareRate()),
     });
   }
 
   const pendingInr = Math.round(
     agentReceivers.reduce((s, r) => s + (Number(r.pendingEarnings) || 0), 0) *
-      COMMISSION_RATE,
+      agentShareRate(),
   );
   const availableInr = Math.round(
     agentReceivers.reduce((s, r) => s + (Number(r.walletBalance) || 0), 0) *
-      COMMISSION_RATE,
+      agentShareRate(),
   );
   const availableBalance = availableInr;
 
@@ -469,10 +495,7 @@ async function getAgentDetail(id) {
       team: {
         totalReceivers: metrics.receivers,
         activeReceivers: metrics.activeReceivers,
-        onlineNow: Math.max(
-          0,
-          Math.round(metrics.activeReceivers * 0.2),
-        ),
+        onlineNow: onlineNowCount,
         blocked: metrics.blocked,
         inactive: metrics.inactive,
       },
@@ -489,8 +512,8 @@ async function getAgentDetail(id) {
         avgRevPerReceiver: metrics.receivers
           ? Math.round(metrics.revenue / metrics.receivers)
           : 0,
-        monthlyRevenue: Math.round(metrics.revenue / 6),
-        growthPct: metrics.revenue > 0 ? 18 + (rank % 15) : 0,
+        monthlyRevenue: Math.round(grossLast30),
+        growthPct,
         revenueRank: rank,
       },
       earningsTrend,
@@ -499,8 +522,8 @@ async function getAgentDetail(id) {
         name: r.name,
         calls: r.totalCalls || 0,
         coinsEarned: coinValue.inrToCoins(r.earnings || 0),
-        revenue: Math.round((r.earnings || 0) * REVENUE_MULTIPLIER),
-        commission: Math.round((r.earnings || 0) * COMMISSION_RATE),
+        revenue: Math.round(receiverGross.get(r.id) || 0),
+        commission: Math.round((r.earnings || 0) * agentShareRate()),
         status:
           r.status === 'active'
             ? 'active'
@@ -712,11 +735,11 @@ async function getCommissionLedger(
   ]);
 
   const earningsTotal = Number(sumAgg[0]?.total) || 0;
-  const totalCommission = Math.round(earningsTotal * COMMISSION_RATE);
+  const totalCommission = Math.round(earningsTotal * agentShareRate());
 
   const ledger = rows.map(row => {
     const amountInr = Number(row.amountInr) || 0;
-    const commission = Math.round(amountInr * COMMISSION_RATE);
+    const commission = Math.round(amountInr * agentShareRate());
     return {
       id: row.id,
       date: formatDateLabel(row.createdAt),

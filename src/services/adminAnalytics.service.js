@@ -8,7 +8,8 @@ const Withdrawal = require('../models/Withdrawal');
 const UserReport = require('../models/UserReport');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const AGENT_COMMISSION_RATE = 0.4;
+const {agentShareRate} = require('./callSplit.service');
+const {grossByReceiver} = require('./revenue.service');
 const PACKAGE_TONES = ['pink', 'purple', 'blue', 'gold', 'green', 'dark'];
 
 const DEDUCTION_RATES = [
@@ -19,17 +20,7 @@ const DEDUCTION_RATES = [
   {id: 'misc', label: 'Misc (1%)', rate: 0.01, color: '#9ca3af'},
 ];
 
-function realPaidOrderFilter(extra = {}) {
-  return {
-    status: 'paid',
-    razorpayPaymentId: {
-      $type: 'string',
-      $ne: '',
-      $not: /^pay_test_/i,
-    },
-    ...extra,
-  };
-}
+const {realPaidOrderFilter} = require('./revenue.service');
 
 function clampDays(value, fallback = 30, max = 365) {
   const n = Number(value);
@@ -676,11 +667,17 @@ async function getReceiverRankings({period = 'monthly', limit = 50} = {}) {
       .limit(top)
       .select('id name earnings totalCalls totalHours')
       .lean();
+    const talkByReceiver = new Map(
+      (await Call.aggregate([
+        {$match: {status: 'ended', receiverId: {$in: receivers.map(r => r.id)}}},
+        {$group: {_id: '$receiverId', talk: {$sum: '$durationSeconds'}}},
+      ])).map(row => [row._id, Number(row.talk) || 0]),
+    );
     rankingsSource = receivers.map(r => ({
       _id: r.id,
       callsHandled: Number(r.totalCalls) || 0,
       revenue: Number(r.earnings) || 0,
-      talkSeconds: Math.round((Number(r.totalHours) || 0) * 3600 * 0.7),
+      talkSeconds: talkByReceiver.get(r.id) || 0,
       _fallback: true,
     }));
   }
@@ -696,7 +693,7 @@ async function getReceiverRankings({period = 'monthly', limit = 50} = {}) {
     const talkHours = (Number(row.talkSeconds) || 0) / 3600;
     const onlineHours = Math.max(
       talkHours,
-      Number(receiver?.totalHours) || talkHours * 1.2,
+      Number(receiver?.totalHours) || 0,
     );
     const idleHours = Math.max(0, onlineHours - talkHours);
     const utilization =
@@ -764,6 +761,13 @@ async function getAgentRankings({period = 'monthly'} = {}) {
     ]),
   ]);
 
+  const grossCurrent = await grossByReceiver({receiverIds: [...receiverToAgent.keys()], from: since});
+  const grossByAgentNow = new Map();
+  for (const [receiverId, gross] of grossCurrent) {
+    const agentId = receiverToAgent.get(receiverId);
+    if (agentId) grossByAgentNow.set(agentId, (grossByAgentNow.get(agentId) || 0) + gross);
+  }
+
   const currentByAgent = new Map();
   const prevByAgent = new Map();
   const receiverRevenue = new Map();
@@ -805,8 +809,8 @@ async function getAgentRankings({period = 'monthly'} = {}) {
       const earnings = currentByAgent.get(agent.id) || 0;
       const prev = prevByAgent.get(agent.id) || 0;
       const receiversCount = (receiversByAgent.get(agent.id) || []).length;
-      const revenue = Math.round(earnings * 2.5);
-      const commission = Math.round(earnings * AGENT_COMMISSION_RATE);
+      const revenue = Math.round(grossByAgentNow.get(agent.id) || 0);
+      const commission = Math.round(earnings * agentShareRate());
       const growth =
         prev > 0
           ? Number((((earnings - prev) / prev) * 100).toFixed(1))
@@ -839,12 +843,12 @@ async function getAgentRankings({period = 'monthly'} = {}) {
       .map(r => {
         const earnings =
           receiverRevenue.get(r.id) ?? (Number(r.earnings) || 0);
-        const revenue = Math.round(earnings * 2.5);
+        const revenue = Math.round(grossCurrent.get(r.id) || 0);
         return {
           id: r.id,
           name: r.name,
           revenue,
-          commission: Math.round(earnings * AGENT_COMMISSION_RATE),
+          commission: Math.round(earnings * agentShareRate()),
         };
       })
       .sort((a, b) => b.revenue - a.revenue)
@@ -920,7 +924,7 @@ async function monthlySplitSeries(months = 5) {
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     const gross = grossMap.get(key) || 0;
     const receiver = recvMap.get(key) || 0;
-    const agent = Math.round(receiver * AGENT_COMMISSION_RATE);
+    const agent = Math.round(receiver * agentShareRate());
     const platform = Math.max(0, Math.round(gross - receiver - agent));
     series.push({
       label: d.toLocaleString('en-US', {month: 'short'}),
@@ -952,7 +956,7 @@ async function getGrossProfit({rangeDays = 30} = {}) {
 
   const totalGrossRevenue = grossAgg.total;
   const receiverShare = Number(receiverAgg[0]?.receiver) || 0;
-  const agentShare = Math.round(receiverShare * AGENT_COMMISSION_RATE);
+  const agentShare = Math.round(receiverShare * agentShareRate());
   const platformShare = Math.max(
     0,
     Math.round(totalGrossRevenue - receiverShare - agentShare),

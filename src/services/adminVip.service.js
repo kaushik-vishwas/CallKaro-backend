@@ -2,6 +2,7 @@ const {config} = require('../config');
 const Caller = require('../models/Caller');
 const Call = require('../models/Call');
 const Order = require('../models/Order');
+const {realPaidOrderFilter} = require('./revenue.service');
 const {
   isVipActive,
   callerCode,
@@ -212,7 +213,7 @@ async function getAnalytics(period = 'monthly') {
   const now = new Date();
   const [revenueAgg, activeVipUsers, chart, topUsers] = await Promise.all([
     Order.aggregate([
-      {$match: {status: 'paid', purpose: 'vip'}},
+      {$match: realPaidOrderFilter({purpose: 'vip'})},
       {
         $group: {
           _id: null,

@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const {config} = require('../config');
 const Admin = require('../models/Admin');
 const Order = require('../models/Order');
+const {realPaidOrderFilter} = require('./revenue.service');
 const Withdrawal = require('../models/Withdrawal');
 const adminService = require('./admin.service');
 
@@ -149,7 +150,7 @@ async function changePassword(adminId, currentPassword, newPassword) {
 async function getWalletSnapshot() {
   const [revenueAgg, pendingAgg, paidAgg, lastPaid] = await Promise.all([
     Order.aggregate([
-      {$match: {status: 'paid'}},
+      {$match: realPaidOrderFilter()},
       {$group: {_id: null, total: {$sum: {$ifNull: ['$amount', 0]}}}},
     ]),
     Withdrawal.aggregate([
