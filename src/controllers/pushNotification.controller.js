@@ -115,7 +115,34 @@ async function adminDeliveries(req, res) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Receiver devices
+// ---------------------------------------------------------------------------
+
+async function registerReceiverDevice(req, res) {
+  try {
+    const data = await service.registerReceiverDevice(req.auth.receiverId, req.body || {});
+    return ok(res, data, 'Device registered', 201);
+  } catch (error) {
+    console.error('[receiver.pushDevice.register]', error);
+    return fail(res, error.message || 'Failed to register device.', errorStatus(error));
+  }
+}
+
+async function unregisterReceiverDevice(req, res) {
+  try {
+    const data = await service.unregisterReceiverDevice(req.auth.receiverId, (req.body || {}).token);
+    return ok(res, data, 'Device unregistered');
+  } catch (error) {
+    console.error('[receiver.pushDevice.unregister]', error);
+    return fail(res, error.message || 'Failed to unregister device.', errorStatus(error));
+  }
+}
+
 module.exports = {
+  registerReceiverDevice,
+  unregisterReceiverDevice,
+
   registerDevice,
   unregisterDevice,
   getPreference,

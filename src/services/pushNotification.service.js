@@ -186,12 +186,38 @@ async function registerDevice(callerId, {token, platform} = {}) {
   const row = await PushDeviceToken.findOneAndUpdate(
     {token: value},
     {
-      $set: {callerId, platform: safePlatform, active: true, lastSeenAt: new Date(), failureCount: 0, lastError: ''},
+      $set: {ownerType: "caller", callerId, platform: safePlatform, active: true, lastSeenAt: new Date(), failureCount: 0, lastError: ''},
+      $unset: {receiverId: ""},
       $setOnInsert: {id: crypto.randomUUID()},
     },
     {returnDocument: 'after', upsert: true, setDefaultsOnInsert: true},
   ).lean();
   return {deviceId: row.id, active: row.active};
+}
+
+async function registerReceiverDevice(receiverId, {token, platform} = {}) {
+  const value = String(token || "").trim();
+  if (!TOKEN_PATTERN.test(value)) {
+    throw httpError("Invalid push token.", 400);
+  }
+  const safePlatform = ["android", "ios"].includes(platform) ? platform : "unknown";
+  const row = await PushDeviceToken.findOneAndUpdate(
+    {token: value},
+    {
+      $set: {ownerType: "receiver", receiverId, platform: safePlatform, active: true, lastSeenAt: new Date(), failureCount: 0, lastError: ""},
+      $unset: {callerId: ""},
+      $setOnInsert: {id: crypto.randomUUID()},
+    },
+    {returnDocument: "after", upsert: true, setDefaultsOnInsert: true},
+  ).lean();
+  return {deviceId: row.id, active: row.active};
+}
+
+async function unregisterReceiverDevice(receiverId, token) {
+  const value = String(token || "").trim();
+  if (!value) throw httpError("Token is required.", 400);
+  const result = await PushDeviceToken.updateOne({receiverId, token: value}, {$set: {active: false}});
+  return {removed: result.modifiedCount > 0};
 }
 
 async function unregisterDevice(callerId, token) {
@@ -276,7 +302,7 @@ function spreadTimes(from, to, count) {
 }
 
 async function eligibleCallerIds() {
-  const tokenOwners = await PushDeviceToken.distinct('callerId', {active: true});
+  const tokenOwners = await PushDeviceToken.distinct('callerId', {active: true, ownerType: 'caller'});
   if (!tokenOwners.length) return [];
   const callers = await Caller.find({
     id: {$in: tokenOwners},
@@ -366,6 +392,48 @@ async function expoPost(url, body) {
   }
   const json = await res.json();
   return json.data;
+}
+
+/**
+ * Sends a one-off push to every active device of a receiver (Expo → FCM).
+ * Tokens Expo reports as unregistered are deactivated.
+ */
+async function sendReceiverPush(receiverId, {title, body, data = {}} = {}) {
+  const rows = await PushDeviceToken.find({
+    ownerType: 'receiver',
+    receiverId: String(receiverId),
+    active: true,
+  }).lean();
+  if (!rows.length) {
+    return {sent: 0, reason: 'no_devices'};
+  }
+  const messages = rows.map(row => ({
+    to: row.token,
+    title: String(title || 'Callkaro'),
+    body: String(body || ''),
+    data,
+    sound: 'default',
+    priority: 'high',
+  }));
+  let sent = 0;
+  for (let i = 0; i < messages.length; i += BATCH) {
+    const tickets = await expoPost(EXPO_SEND_URL, messages.slice(i, i + BATCH));
+    tickets.forEach((ticket, offset) => {
+      const token = rows[i + offset].token;
+      if (ticket.status === 'ok') {
+        sent += 1;
+        return;
+      }
+      const reason = ticket.details?.error || ticket.message || 'send_error';
+      PushDeviceToken.updateOne(
+        {token},
+        reason === 'DeviceNotRegistered'
+          ? {$set: {active: false, lastError: reason}}
+          : {$inc: {failureCount: 1}, $set: {lastError: reason}},
+      ).catch(() => undefined);
+    });
+  }
+  return {sent};
 }
 
 async function dispatchDue(now) {
@@ -793,6 +861,9 @@ module.exports = {
   updateSettings,
   registerDevice,
   unregisterDevice,
+  registerReceiverDevice,
+  unregisterReceiverDevice,
+  sendReceiverPush,
   getCallerPreference,
   setCallerPreference,
   recordClick,

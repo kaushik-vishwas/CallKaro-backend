@@ -26,6 +26,7 @@ const NOTIFICATION_TYPES = [
   'earnings_credit',
   'payment_received',
   'gift_received',
+  'new_follower',
   'missed_call',
   'admin_blocked',
   'admin_suspended',

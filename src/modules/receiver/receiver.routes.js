@@ -1,5 +1,6 @@
 const express = require('express');
 const receiverController = require('../../controllers/receiver.controller');
+const pushController = require('../../controllers/pushNotification.controller');
 const {receiverAuthRequired} = require('../../middleware/auth');
 const {uploadAudio, handleMulterError} = require('../../middleware/upload');
 
@@ -11,6 +12,8 @@ router.get('/profile', receiverAuthRequired, receiverController.getProfile);
 router.patch('/profile', receiverAuthRequired, receiverController.updateProfile);
 router.patch('/online', receiverAuthRequired, receiverController.setOnline);
 router.post('/logout', receiverAuthRequired, receiverController.logout);
+router.post('/push/devices', receiverAuthRequired, pushController.registerReceiverDevice);
+router.post('/push/devices/unregister', receiverAuthRequired, pushController.unregisterReceiverDevice);
 router.get(
   '/notification-preferences',
   receiverAuthRequired,

@@ -333,6 +333,35 @@ async function getReceiverForAgent(agentId, receiverId) {
   return Receiver.findOne({id: receiverId, agentId});
 }
 
+/**
+ * The agent's own commission, split by source. Call and gift shares are both
+ * written to the earnings ledger with meta.agentId and meta.agentInr.
+ */
+async function getAgentCommission(agentId) {
+  const EarningLedger = require('../models/EarningLedger');
+  const AgentModel = require('../models/Agent');
+  const agent = await AgentModel.findOne({id: agentId}).select('earnings').lean();
+  const rows = await EarningLedger.aggregate([
+    {$match: {'meta.agentId': agentId, 'meta.agentInr': {$gt: 0}}},
+    {$group: {_id: '$source', amount: {$sum: '$meta.agentInr'}}},
+  ]);
+  const bySource = new Map(rows.map(row => [row._id, Number(row.amount) || 0]));
+  const round2 = value => Math.round(value * 100) / 100;
+  const callsInr = round2(bySource.get('video_call') || 0);
+  const giftsInr = round2(bySource.get('gift') || 0);
+  const totalInr = round2(Number(agent?.earnings) || 0);
+  return {
+    totalInr,
+    callsInr,
+    giftsInr,
+    otherInr: round2(Math.max(0, totalInr - callsInr - giftsInr)),
+  };
+}
+
+function formatRupees(value) {
+  return `₹${Math.round(Number(value) || 0).toLocaleString('en-IN')}`;
+}
+
 async function getReceiverStats(agentId) {
   const receivers = await Receiver.find({agentId}).lean();
   const total = receivers.length;
@@ -343,8 +372,10 @@ async function getReceiverStats(agentId) {
   const approved = receivers.filter(r => ['agent_approved', 'active'].includes(r.status)).length;
   const {grossSum} = require('./revenue.service');
   const revenue = await grossSum({receiverIds: receivers.map(r => r.id)});
+  const commission = await getAgentCommission(agentId);
 
   return {
+    commission,
     total,
     active,
     totalCalls,
@@ -358,6 +389,8 @@ async function getReceiverStats(agentId) {
       {id: 'approved', label: 'Approved', value: String(approved)},
       {id: 'active', label: 'Active', value: String(active)},
       {id: 'revenue', label: 'Revenue Generated', value: '₹' + Math.round(revenue).toLocaleString('en-IN')},
+      {id: 'commission', label: 'My Commission', value: formatRupees(commission.totalInr)},
+      {id: 'gift_commission', label: 'Gift Commission', value: formatRupees(commission.giftsInr)},
       {
         id: 'calls',
         label: 'Total Calls',

@@ -1,6 +1,12 @@
 const Notification = require('../models/Notification');
 const {getIo} = require('../realtime/io');
 
+/**
+ * Receiver notification types that are also sent as a device push (Expo → FCM).
+ * Other receiver notifications are in-app only until added here.
+ */
+const RECEIVER_PUSH_TYPES = new Set(['new_follower']);
+
 function formatTime(date) {
   if (!date) {
     return '';
@@ -194,6 +200,11 @@ async function createForReceiver({
   const io = getIo();
   if (io) {
     io.to(`receiver:${receiverId}`).emit('notification:new', payload);
+  }
+  if (RECEIVER_PUSH_TYPES.has(type)) {
+    require('./pushNotification.service')
+      .sendReceiverPush(receiverId, {title, body, data: {type, ...data}})
+      .catch(err => console.error('[push.receiver]', err.message || err));
   }
   return payload;
 }
@@ -527,9 +538,24 @@ async function notifyReceiverCallMilestone({receiverId, totalCalls}) {
   });
 }
 
+async function notifyReceiverNewFollower({receiverId, callerId, callerName = ''}) {
+  if (!receiverId) {
+    return null;
+  }
+  const name = callerName || 'A caller';
+  return createForReceiver({
+    receiverId,
+    type: 'new_follower',
+    title: 'New follower',
+    body: `${name} started following you.`,
+    data: {callerId, callerName: name},
+  });
+}
+
 module.exports = {
   createForCaller,
   createForReceiver,
+  notifyReceiverNewFollower,
   listForCaller,
   listForReceiver,
   markRead,

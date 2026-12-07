@@ -4,7 +4,7 @@ const cors = require('cors');
 const morgan = require('morgan');
 const {registerModuleRoutes} = require('./modules');
 const {ok, fail} = require('./utils/response');
-const streamVideo = require('./services/streamVideo.service');
+const agoraVideo = require('./services/agoraVideo.service');
 
 function createApp() {
   const app = express();
@@ -29,12 +29,12 @@ function createApp() {
   });
 
   const healthPayload = () => {
-    const videoProvider = streamVideo.resolveVideoProvider();
+    const videoProvider = agoraVideo.resolveVideoProvider();
     return {
       service: 'backend',
       mode: process.env.NODE_ENV === 'production' ? 'production' : 'local',
       videoProvider,
-      streamConfigured: streamVideo.hasStreamCredentials(),
+      videoConfigured: agoraVideo.hasAgoraCredentials(),
     };
   };
 

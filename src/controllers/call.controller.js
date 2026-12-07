@@ -1,12 +1,12 @@
 const callService = require('../services/call.service');
-const streamVideo = require('../services/streamVideo.service');
+const agoraVideo = require('../services/agoraVideo.service');
 const {ok, fail} = require('../utils/response');
 
 function withMediaCredentials(call, auth) {
   if (!call) {
     return call;
   }
-  return streamVideo.attachClientCredentials(call, auth);
+  return agoraVideo.attachClientCredentials(call, auth);
 }
 
 async function start(req, res) {

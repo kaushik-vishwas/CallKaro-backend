@@ -479,19 +479,20 @@ async function assertCanAffordMinute(caller, coinRate) {
   if (welcome > 0) {
     return {ok: true, source: 'welcome'};
   }
-  // Order: promo coins, then daily reward coins, then purchased wallet coins.
-  if (Number(caller.promoCoins || 0) >= coinRate) {
-    return {ok: true, source: 'promo'};
-  }
-  const reward = Number(caller.rewardCoins || 0);
-  if (reward >= coinRate) {
-    return {ok: true, source: 'reward'};
-  }
-  const wallet = Number(caller.coins || 0);
-  if (wallet >= coinRate) {
-    return {ok: true, source: 'wallet'};
+  // All three coin pools count, the same as the remaining-time shown to the caller.
+  if (spendableCoins(caller) >= coinRate) {
+    return {ok: true, source: 'pooled'};
   }
   return {ok: false, source: null};
+}
+
+/** Promo + daily reward + purchased wallet coins: the single balance the app shows. */
+function spendableCoins(caller) {
+  return (
+    Math.max(0, Number(caller.promoCoins) || 0) +
+    Math.max(0, Number(caller.rewardCoins) || 0) +
+    Math.max(0, Number(caller.coins) || 0)
+  );
 }
 
 /**
@@ -526,32 +527,27 @@ function chargeOneMinute(caller, coinRate, call) {
     return {ok: true, source: 'welcome', exhausted: caller.welcomeTalkMinutes <= 0};
   }
 
-  const promo = Number(caller.promoCoins || 0);
-  if (promo >= coinRate) {
-    caller.promoCoins = promo - coinRate;
-    call.promoCoinsUsed = (call.promoCoinsUsed || 0) + coinRate;
-    call.coinsCharged = (call.coinsCharged || 0) + coinRate;
-    call.billedMinutes = (call.billedMinutes || 0) + 1;
-    return {ok: true, source: 'promo'};
+  // Draw one minute across the pools in order: promo, then reward, then wallet.
+  // Pools are combined so a minute is billable whenever the shown balance covers it.
+  if (spendableCoins(caller) < coinRate) {
+    return {ok: false, source: null};
   }
+  const promo = Math.max(0, Number(caller.promoCoins) || 0);
+  const reward = Math.max(0, Number(caller.rewardCoins) || 0);
+  const wallet = Math.max(0, Number(caller.coins) || 0);
+  const fromPromo = Math.min(promo, coinRate);
+  const fromReward = Math.min(reward, coinRate - fromPromo);
+  const fromWallet = coinRate - fromPromo - fromReward;
 
-  const reward = Number(caller.rewardCoins || 0);
-  if (reward >= coinRate) {
-    caller.rewardCoins = reward - coinRate;
-    call.rewardCoinsUsed = (call.rewardCoinsUsed || 0) + coinRate;
-    call.coinsCharged = (call.coinsCharged || 0) + coinRate;
-    call.billedMinutes = (call.billedMinutes || 0) + 1;
-    return {ok: true, source: 'reward'};
-  }
-
-  const wallet = Number(caller.coins || 0);
-  if (wallet >= coinRate) {
-    caller.coins = wallet - coinRate;
-    call.walletCoinsUsed = (call.walletCoinsUsed || 0) + coinRate;
-    call.coinsCharged = (call.coinsCharged || 0) + coinRate;
-    call.billedMinutes = (call.billedMinutes || 0) + 1;
-    return {ok: true, source: 'wallet'};
-  }
+  caller.promoCoins = promo - fromPromo;
+  caller.rewardCoins = reward - fromReward;
+  caller.coins = wallet - fromWallet;
+  call.promoCoinsUsed = (call.promoCoinsUsed || 0) + fromPromo;
+  call.rewardCoinsUsed = (call.rewardCoinsUsed || 0) + fromReward;
+  call.walletCoinsUsed = (call.walletCoinsUsed || 0) + fromWallet;
+  call.coinsCharged = (call.coinsCharged || 0) + coinRate;
+  call.billedMinutes = (call.billedMinutes || 0) + 1;
+  return {ok: true, source: 'pooled'};
 
   return {ok: false, source: null};
 }
@@ -838,9 +834,9 @@ async function createRingingCall(
     throw err;
   }
 
-  const streamVideo = require('./streamVideo.service');
+  const agoraVideo = require('./agoraVideo.service');
   const storageService = require('./storage.service');
-  const videoProvider = streamVideo.resolveVideoProvider();
+  const videoProvider = agoraVideo.resolveVideoProvider();
 
   const {getCallerFacingIdentity} = require('./receiver.service');
   const callerFacing = await getCallerFacingIdentity(receiver);
@@ -879,7 +875,7 @@ async function createRingingCall(
   });
 
   call.providerPayload = {
-    ...streamVideo.buildProviderPayload(call.id),
+    ...agoraVideo.buildProviderPayload(call.id),
     isCallback: Boolean(isCallback),
     queueId: queueId || null,
     redirectedFrom: redirectedFrom || null,

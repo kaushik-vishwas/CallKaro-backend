@@ -93,6 +93,11 @@ async function publicOnboardingReceiver(receiver) {
     level: receiver.level,
     status: receiver.status,
     rejectionReason: receiver.rejectionReason || '',
+    adminNotices: (receiver.adminNotices || []).slice(-20).map(notice => ({
+      type: notice.type,
+      message: notice.message || '',
+      createdAt: notice.createdAt,
+    })),
     audioVerified: ['passed', 'manual_review'].includes(
       receiver.audioVerification?.status,
     ),

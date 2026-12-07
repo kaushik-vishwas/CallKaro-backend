@@ -1,5 +1,6 @@
 const {ok, fail} = require('../utils/response');
 const adminDashboardService = require('../services/adminDashboard.service');
+const financialSummaryService = require('../services/adminFinancialSummary.service');
 
 const SECTIONS = ['kpis', 'revenue', 'idle', 'activity'];
 
@@ -39,8 +40,30 @@ async function getIdleReceivers(req, res) {
     return fail(res, 'Failed to fetch idle receivers.', 500);
   }
 }
+async function getAdminEarnings(req, res) {
+  try {
+    const days = Number(req.query?.days) || 7;
+    const summary = await adminDashboardService.getAdminEarningsSummary(days);
+    return ok(res, {summary, days}, 'Admin earnings fetched');
+  } catch (error) {
+    console.error('[admin.getAdminEarnings]', error);
+    return fail(res, 'Failed to fetch admin earnings.', 500);
+  }
+}
+
+async function getFinancialSummary(req, res) {
+  try {
+    const summary = await financialSummaryService.getFinancialSummary(req.query?.period);
+    return ok(res, {summary}, 'Financial summary fetched');
+  } catch (error) {
+    console.error('[admin.getFinancialSummary]', error);
+    return fail(res, 'Failed to fetch financial summary.', 500);
+  }
+}
 
 module.exports = {
+  getAdminEarnings,
+  getFinancialSummary,
   getDashboard,
   getIdleReceivers,
 };

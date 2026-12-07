@@ -43,10 +43,10 @@ const callSchema = new mongoose.Schema(
       default: 'ringing',
       index: true,
     },
-    /** Media provider — 'mock' now; swap to 'getstream' later without flow changes. */
+    /** Media provider: 'mock' (local) or 'agora'. 'getstream' kept only so older call rows still validate. */
     provider: {
       type: String,
-      enum: ['mock', 'getstream'],
+      enum: ['mock', 'agora', 'getstream'],
       default: 'mock',
     },
     providerPayload: {type: mongoose.Schema.Types.Mixed, default: {}},

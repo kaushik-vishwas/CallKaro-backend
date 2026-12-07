@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
  *
  * Sources:
  *  - client (Caller app): network + API failures (the server can't see a
- *    request that never reached it), Stream join failures, Razorpay
+ *    request that never reached it), Agora join failures, Razorpay
  *    checkout failures. Queued offline and flushed later.
  *  - server: calls that dropped / never connected (stale), Razorpay
  *    signature mismatches.

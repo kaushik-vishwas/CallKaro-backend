@@ -161,13 +161,14 @@ const config = {
 
   /**
    * Video calling media provider.
-   * VIDEO_CALL_PROVIDER=auto|mock|getstream
-   * auto = use GetStream when STREAM_API_KEY + STREAM_API_SECRET are set.
+   * VIDEO_CALL_PROVIDER=auto|mock|agora
+   * auto = use Agora when AGORA_APP_ID + AGORA_APP_CERTIFICATE are set.
    */
   videoCallProvider: (process.env.VIDEO_CALL_PROVIDER || 'auto').trim(),
-  streamApiKey: (process.env.STREAM_API_KEY || '').trim(),
-  streamApiSecret: (process.env.STREAM_API_SECRET || '').trim(),
-  streamTokenTtl: (process.env.STREAM_TOKEN_TTL || '6h').trim(),
+  agoraAppId: (process.env.AGORA_APP_ID || '').trim(),
+  agoraAppCertificate: (process.env.AGORA_APP_CERTIFICATE || '').trim(),
+  /** RTC token lifetime in seconds (default 6h). */
+  agoraTokenTtlSeconds: Number(process.env.AGORA_TOKEN_TTL_SECONDS || 21600),
   /**
    * Dev convenience: one verified caller per device IP (quick.*@callkaro.dev).
    * Disabled in production unless ENABLE_QUICK_LOGIN=true.
@@ -190,13 +191,13 @@ if (!config.s3Bucket || !config.s3AccessKeyId || !config.s3SecretAccessKey) {
     'Warning: AWS S3 is not fully configured — set AWS_S3_BUCKET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY in .env',
   );
 }
-if (config.streamApiKey && config.streamApiSecret) {
+if (config.agoraAppId && config.agoraAppCertificate) {
   console.log(
-    `[video] GetStream credentials loaded (provider mode: ${config.videoCallProvider})`,
+    `[video] Agora credentials loaded (provider mode: ${config.videoCallProvider})`,
   );
 } else {
   console.warn(
-    '[video] STREAM_API_KEY / STREAM_API_SECRET not set — video calls use mock media',
+    '[video] AGORA_APP_ID / AGORA_APP_CERTIFICATE not set — video calls use mock media',
   );
 }
 

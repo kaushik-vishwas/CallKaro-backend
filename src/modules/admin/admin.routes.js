@@ -72,9 +72,21 @@ router.get(
 );
 
 router.get(
+  '/dashboard/financial',
+  adminAuthRequired,
+  adminDashboardController.getFinancialSummary,
+);
+
+router.get(
   '/dashboard/idle-receivers',
   adminAuthRequired,
   adminDashboardController.getIdleReceivers,
+);
+
+router.get(
+  '/admin-earnings',
+  adminAuthRequired,
+  adminDashboardController.getAdminEarnings,
 );
 
 router.get('/agents/stats', adminAuthRequired, adminAgentsController.agentStats);

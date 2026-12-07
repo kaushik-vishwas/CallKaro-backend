@@ -149,6 +149,21 @@ const receiverSchema = new mongoose.Schema(
     activatedAt: {type: Date, default: null},
     rejectionReason: {type: String, default: ''},
     /**
+     * Admin decisions shown to the receiver on the onboarding/status page:
+     * warnings, approval, rejection, changes requested, block/suspend/activate.
+     */
+    adminNotices: {
+      type: [
+        {
+          type: {type: String, required: true},
+          message: {type: String, default: ''},
+          createdAt: {type: Date, default: Date.now},
+          _id: false,
+        },
+      ],
+      default: [],
+    },
+    /**
      * Set when an admin blocks the receiver. Both block and KYC rejection
      * use status 'rejected'; this tells them apart (Blocked vs Rejected).
      */

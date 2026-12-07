@@ -481,11 +481,9 @@ async function getAgentDetail(id) {
     agentReceivers.reduce((s, r) => s + (Number(r.pendingEarnings) || 0), 0) *
       agentShareRate(),
   );
-  const availableInr = Math.round(
-    agentReceivers.reduce((s, r) => s + (Number(r.walletBalance) || 0), 0) *
-      agentShareRate(),
-  );
-  const availableBalance = availableInr;
+  // Available = commission the agent has been credited (calls + gifts), less
+  // payouts. Agents have no payout records yet, so nothing is deducted.
+  const availableBalance = Math.round(Math.max(0, Number(agent.earnings) || 0));
 
   return {
     ok: true,
@@ -502,7 +500,7 @@ async function getAgentDetail(id) {
       commissionDashboard: {
         totalEarned: totalEarnedInr,
         pending: pendingInr,
-        available: availableInr,
+        available: availableBalance,
         // Lifetime = everything earned so far (no separate lifetime source).
         lifetimeEarnings: totalEarnedInr,
         totalRevenueGenerated: metrics.revenue,

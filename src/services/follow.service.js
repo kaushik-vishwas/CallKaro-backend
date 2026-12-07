@@ -31,19 +31,39 @@ async function getReceiverOrFail(receiverId) {
 
 async function followReceiver(callerId, receiverId) {
   await getReceiverOrFail(receiverId);
+  let created = false;
   try {
     await Follow.create({
       id: crypto.randomUUID(),
       callerId: String(callerId),
       receiverId: String(receiverId),
     });
+    created = true;
   } catch (error) {
     if (!isDuplicateKey(error)) {
       throw error;
     }
   }
   const followers = await syncFollowerCount(String(receiverId));
+  // Only a new follow notifies the receiver; tapping Follow twice does not.
+  if (created) {
+    notifyNewFollowerSafely(String(callerId), String(receiverId));
+  }
   return {following: true, followers};
+}
+
+/** Fire-and-forget: a notification failure must never fail the follow itself. */
+function notifyNewFollowerSafely(callerId, receiverId) {
+  (async () => {
+    const Caller = require('../models/Caller');
+    const notificationService = require('./notification.service');
+    const caller = await Caller.findOne({id: callerId}).select('name').lean();
+    await notificationService.notifyReceiverNewFollower({
+      receiverId,
+      callerId,
+      callerName: caller?.name || 'A caller',
+    });
+  })().catch(err => console.error('[follow.notifyReceiver]', err.message || err));
 }
 
 async function unfollowReceiver(callerId, receiverId) {

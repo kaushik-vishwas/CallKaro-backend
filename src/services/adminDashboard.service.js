@@ -11,7 +11,7 @@ const {getActiveUserMetrics} = require('./activeUsers.service');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_BUCKETS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
 
-const {realPaidOrderFilter, paidAdminShareStages, financialTotals} = require('./revenue.service');
+const {realPaidOrderFilter, paidAdminShareStages, adminEarningsSummary} = require('./revenue.service');
 const {inrToCoins: toCoins} = require('./coinValue.service');
 
 function coinsLabel(n) {
@@ -443,7 +443,6 @@ async function buildKpis(days) {
   // Downloads: first-time Caller app installs from Google Play, one per
   // device (see appInstall.service). Receiver APK installs never count.
   const downloads = playInstallsTotal;
-  const fin = await financialTotals(since);
   const {dau, wau, mau} = activeUsers;
   const rangeHint = days === 1 ? 'today' : `in last ${days} days`;
 
@@ -499,45 +498,15 @@ async function buildKpis(days) {
     {
       id: 'revenue',
       label: 'Actual Admin Earnings',
-      value: coinsLabel(toCoins(rangeRevenue)),
+      value: formatInrCompact(rangeRevenue),
       hint: 'Paid transactions only',
+      href: '/admin-earnings',
       trend: rangeRevenue > 0 ? 'up' : undefined,
     },
     {
       id: 'withdrawals',
       label: 'Withdrawals',
       value: coinsLabel(toCoins(withdrawalsTotal)),
-    },
-    {
-      id: 'commission_earnings',
-      label: 'Commission Earnings',
-      value: coinsLabel(fin.commission),
-      hint: 'Admin share of paid calls and gifts only',
-    },
-    {
-      id: 'retained_coins',
-      label: 'Platform Retained Coins',
-      value: coinsLabel(fin.retainedCoins),
-      hint: 'Caller-spent, not in the split',
-    },
-    {
-      id: 'withdrawal_fees',
-      label: 'Withdrawal Platform Fees',
-      value: coinsLabel(fin.withdrawalFees),
-      hint: 'Fees on paid withdrawals',
-    },
-    {
-      id: 'free_talk_cost',
-      label: 'Receiver Free Talk Coins',
-      value: coinsLabel(fin.receiverFreeCoins),
-      hint: 'Coins receivers earned from free welcome minutes',
-      tone: 'danger',
-    },
-    {
-      id: 'recharged_coins',
-      label: 'Total Recharged Coins',
-      value: coinsLabel(fin.rechargedCoins),
-      hint: 'Paid recharges only (no bonus, promo or free)',
     },
     {
       id: 'call_failure',
@@ -744,8 +713,13 @@ async function getIdleReceivers({days = 7, page = 1, limit = 10} = {}) {
     }),
   };
 }
+/** Admin Earnings page data: every scenario in rupees for the last `days` days. */
+async function getAdminEarningsSummary(days) {
+  return adminEarningsSummary(rangeStart(normalizeRange(days)));
+}
 
 module.exports = {
+  getAdminEarningsSummary,
   getDashboardOverview,
   getIdleReceivers,
 };

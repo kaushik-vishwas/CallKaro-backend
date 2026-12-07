@@ -5,6 +5,29 @@ const EarningLedger = require('../models/EarningLedger');
 const Call = require('../models/Call');
 const storageService = require('./storage.service');
 
+/**
+ * Records an admin decision on the receiver so it stays visible on the
+ * onboarding/status page (not just as a push). Keeps the latest 50.
+ */
+function addAdminNotice(receiver, type, message = '') {
+  const list = Array.isArray(receiver.adminNotices) ? receiver.adminNotices : [];
+  list.push({type, message: String(message || '').trim().slice(0, 500), createdAt: new Date()});
+  receiver.adminNotices = list.slice(-50);
+}
+
+/** Push to the receiver's devices; a delivery failure must not fail the admin action. */
+async function notifyReceiverSafely(receiverId, action, reason = '') {
+  try {
+    await require('./notification.service').notifyReceiverAdminAction({
+      receiverId,
+      action,
+      reason,
+    });
+  } catch (err) {
+    console.error('[admin.receiver.notify]', err.message || err);
+  }
+}
+
 const {agentShareRate} = require('./callSplit.service');
 const {grossByReceiver, grossTotal, monthlyGrossTrend} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
@@ -649,6 +672,11 @@ async function updateReceiverStatus(id, action, reasonText = '') {
     await require('./receiverOnlineSession.service').trackOffline(receiver.id);
   }
 
+  addAdminNotice(
+    receiver,
+    action === 'warn' ? 'warning' : action,
+    action === 'warn' ? note : receiver.rejectionReason || note,
+  );
   await receiver.save();
 
   try {
@@ -730,7 +758,9 @@ async function approveReceiver(id) {
   receiver.activatedAt = new Date();
   receiver.rejectionReason = '';
   receiver.blockedAt = null;
+  addAdminNotice(receiver, 'approved', 'Your profile has been approved.');
   await receiver.save();
+  await notifyReceiverSafely(receiver.id, 'activate');
   return getReceiverDetail(receiver.id);
 }
 
@@ -746,6 +776,7 @@ async function rejectReceiver(id, reason) {
   receiver.status = 'rejected';
   receiver.rejectionReason = String(reason).trim();
   receiver.blockedAt = null; // KYC rejection, not a block
+  addAdminNotice(receiver, 'rejected', receiver.rejectionReason);
   await receiver.save();
   return getReceiverDetail(receiver.id);
 }
@@ -764,6 +795,7 @@ async function requestChanges(id, note) {
   receiver.rejectionReason = note
     ? String(note).trim()
     : 'Changes requested by admin';
+  addAdminNotice(receiver, 'changes_requested', receiver.rejectionReason);
   await receiver.save();
   return getReceiverDetail(receiver.id);
 }
