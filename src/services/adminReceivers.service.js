@@ -161,6 +161,19 @@ async function talkSecondsByReceiver(receiverIds) {
 }
 
 /**
+ * Calls that actually connected, per receiver. Counted from the Call collection
+ * (not Receiver.totalCalls, which is only bumped on a normal hang-up, so calls
+ * that ended on insufficient coins or a stale timeout were missing).
+ */
+async function connectedCallsByReceiver(receiverIds) {
+  const rows = await Call.aggregate([
+    {$match: {receiverId: {$in: receiverIds}, connectedAt: {$ne: null}}},
+    {$group: {_id: '$receiverId', calls: {$sum: 1}}},
+  ]);
+  return new Map(rows.map(r => [r._id, Number(r.calls) || 0]));
+}
+
+/**
  * Rupees earned per receiver from gifts and chat (earnings ledger sources).
  * Calls are the remainder of the total, so the three always add up.
  */
@@ -229,7 +242,7 @@ function toListItem(receiver, agent, rank, topPerformer, grossRevenue = 0) {
     agentCode,
     agentId: receiver.agentId || '',
     agentCommission: money.agentCommission,
-    calls: receiver.totalCalls || 0,
+    calls: receiver.connectedCalls ?? receiver.totalCalls ?? 0,
     coinsEarned: money.coinsEarned,
     revenue: money.revenue,
     earnings: money.earnings,
@@ -289,6 +302,10 @@ async function listReceivers({
 
   const all = await Receiver.find(filter).sort({earnings: -1, createdAt: -1}).lean();
   const grossMap = await grossByReceiver({receiverIds: all.map(r => r.id)});
+  const callsMap = await connectedCallsByReceiver(all.map(r => r.id));
+  for (const r of all) {
+    r.connectedCalls = callsMap.get(r.id) || 0;
+  }
   const agentsMap = await loadAgentsMap(all.map(r => r.agentId));
 
   const earningsCutoff =
@@ -486,6 +503,8 @@ async function getReceiverDetail(id) {
 
   const agentsMap = await loadAgentsMap([receiver.agentId]);
   const agent = agentsMap.get(receiver.agentId);
+  receiver.connectedCalls =
+    (await connectedCallsByReceiver([receiver.id])).get(receiver.id) || 0;
   const grossRevenue = (await grossByReceiver({receiverIds: [receiver.id]})).get(receiver.id) || 0;
   const sourceMap = await giftAndChatInrByReceiver([receiver.id]);
   const listItem = withSourceBreakdown(

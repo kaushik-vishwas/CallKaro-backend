@@ -211,7 +211,6 @@ async function sendBankOtp(adminId) {
       : admin.email,
     channel: admin.phone ? 'phone' : 'email',
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
-    debugOtp: otpInfo.otp,
   };
 }
 

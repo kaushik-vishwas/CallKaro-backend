@@ -383,7 +383,9 @@ async function findUserById(id) {
 async function saveOtp(email, purpose) {
   // Placeholders in .env must not count as "configured" — they hang SMTP and break signup.
   const hasEmailConfig = isEmailConfigured();
-  const otp = hasEmailConfig ? generateOtp() : config.devOtp;
+  // The fixed DEV_OTP is only a local fallback. Production never uses it.
+  const otp =
+    hasEmailConfig || process.env.NODE_ENV === 'production' ? generateOtp() : config.devOtp;
   const expiresAt = new Date(Date.now() + config.otpTtlMinutes * 60 * 1000);
   const normalizedEmail = email.toLowerCase();
 
@@ -399,13 +401,15 @@ async function saveOtp(email, purpose) {
     purpose,
   });
 
-  console.log(
-    `[OTP] ${purpose} for ${email}: ${otp} (expires in ${config.otpTtlMinutes}m, emailed=${emailResult.sent})`,
-  );
+  if (process.env.NODE_ENV === 'production' === false) {
+    console.log(
+      `[OTP] ${purpose} for ${email}: ${otp} (expires in ${config.otpTtlMinutes}m, emailed=${emailResult.sent})`,
+    );
+  }
 
   return {
-    // Always expose debug OTP when email did not send (local/dev).
-    otp: emailResult.sent ? undefined : otp,
+    // Never returned to the client. The code only goes by email.
+    otp: undefined,
     otpExpiresInMinutes: config.otpTtlMinutes,
     emailSent: emailResult.sent,
   };

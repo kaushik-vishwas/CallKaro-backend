@@ -9,6 +9,7 @@ const UserReport = require('../models/UserReport');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const {agentShareRate} = require('./callSplit.service');
+const {countPlayStoreInstalls} = require('./appInstall.service');
 const {grossByReceiver} = require('./revenue.service');
 const PACKAGE_TONES = ['pink', 'purple', 'blue', 'gold', 'green', 'dark'];
 
@@ -410,11 +411,14 @@ async function getOverview({rangeDays = 30} = {}) {
   const revenueTrend =
     revenueRange.total > 0 && revenueAll.total > 0 ? 'up' : undefined;
 
+  // Real Play Store installs (first-time Caller app installs), same source as the dashboard.
+  const playInstallsTotal = await countPlayStoreInstalls();
+
   const kpis = [
     {
       id: 'downloads',
       label: 'Downloads',
-      value: formatCompact(Math.max(100, totalCallers)),
+      value: formatCompact(playInstallsTotal),
       tone: 'pink',
     },
     {

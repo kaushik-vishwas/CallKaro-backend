@@ -18,7 +18,6 @@ async function login(req, res) {
         challengeToken: result.challengeToken,
         email: result.email,
         otpExpiresInMinutes: result.otpExpiresInMinutes,
-        ...(result.debugOtp ? {debugOtp: result.debugOtp} : {}),
       },
       '2FA code sent',
     );
@@ -66,7 +65,6 @@ async function resend2fa(req, res) {
       res,
       {
         otpExpiresInMinutes: result.otpExpiresInMinutes,
-        ...(result.debugOtp ? {debugOtp: result.debugOtp} : {}),
       },
       'Verification code resent',
     );
@@ -87,7 +85,6 @@ async function forgotPassword(req, res) {
       {
         email: result.email,
         otpExpiresInMinutes: result.otpExpiresInMinutes,
-        ...(result.debugOtp ? {debugOtp: result.debugOtp} : {}),
       },
       result.message || 'Reset code sent',
     );
@@ -210,7 +207,6 @@ async function sendBankOtp(req, res) {
         channel: result.channel,
         phoneMasked: result.phoneMasked,
         otpExpiresInMinutes: result.otpExpiresInMinutes,
-        ...(result.debugOtp ? {debugOtp: result.debugOtp} : {}),
       },
       'OTP sent',
     );

@@ -128,6 +128,45 @@ function publicWithdrawal(doc) {
   };
 }
 
+/**
+ * A video call is credited in per-minute slices: each slice is its own ledger
+ * row sharing the call's referenceId. The wallet list shows one line per call
+ * (latest slice time, summed amount); other rows are kept as they are.
+ */
+function collapseIncomeRows(rows) {
+  const entries = [];
+  const byCall = new Map();
+  for (const row of rows) {
+    const amountInr = Number(row.amountInr) || 0;
+    if (row.source === 'video_call' && row.referenceId) {
+      const existing = byCall.get(row.referenceId);
+      if (existing) {
+        existing.amountInr += amountInr;
+        continue;
+      }
+      const entry = {row, amountInr};
+      byCall.set(row.referenceId, entry);
+      entries.push(entry);
+    } else {
+      entries.push({row, amountInr});
+    }
+  }
+  return entries.map(({row, amountInr}) => ({
+    id: row.id,
+    type: 'income',
+    title:
+      row.source === 'gift'
+        ? `Gift${row.meta?.giftName ? ` - ${row.meta.giftName}` : ''}`
+        : row.source === 'chat'
+          ? 'Chat earnings'
+          : 'Call earnings',
+    when: formatWhen(row.createdAt),
+    amountInr: Math.round(amountInr),
+    status: 'CLEARED',
+    createdAt: row.createdAt,
+  }));
+}
+
 async function getWalletSummary(receiverId) {
   const receiver = await Receiver.findOne({id: receiverId});
   if (!receiver) {
@@ -137,10 +176,16 @@ async function getWalletSummary(receiverId) {
   const balanceInr = Math.max(0, Number(receiver.walletBalance) || 0);
   const pendingEarnings = Math.max(0, Number(receiver.pendingEarnings) || 0);
 
-  const [ledgerRows, withdrawalRows] = await Promise.all([
+  // Totals come from every ledger row (not just the recent list), so the
+  // breakdown does not depend on how many rows the list shows.
+  const [sourceTotals, ledgerRows, withdrawalRows] = await Promise.all([
+    EarningLedger.aggregate([
+      {$match: {receiverId}},
+      {$group: {_id: '$source', total: {$sum: '$amountInr'}}},
+    ]),
     EarningLedger.find({receiverId})
       .sort({createdAt: -1})
-      .limit(30)
+      .limit(300)
       .lean(),
     Withdrawal.find({
       receiverId,
@@ -152,13 +197,9 @@ async function getWalletSummary(receiverId) {
   ]);
 
   const bySource = {video_call: 0, gift: 0, chat: 0};
-  for (const row of ledgerRows) {
-    if (row.source === 'video_call') {
-      bySource.video_call += Number(row.amountInr) || 0;
-    } else if (row.source === 'gift') {
-      bySource.gift += Number(row.amountInr) || 0;
-    } else if (row.source === 'chat') {
-      bySource.chat += Number(row.amountInr) || 0;
+  for (const row of sourceTotals) {
+    if (row._id in bySource) {
+      bySource[row._id] = Number(row.total) || 0;
     }
   }
   const totalBreakdown =
@@ -188,22 +229,9 @@ async function getWalletSummary(receiverId) {
     },
   ];
 
-  const incomeTx = ledgerRows
-    .filter(row => row.source !== 'withdrawal')
-    .map(row => ({
-      id: row.id,
-      type: 'income',
-      title:
-        row.source === 'gift'
-          ? `Gift${row.meta?.giftName ? ` - ${row.meta.giftName}` : ''}`
-          : row.source === 'chat'
-            ? 'Chat earnings'
-            : 'Call earnings',
-      when: formatWhen(row.createdAt),
-      amountInr: Math.round(Number(row.amountInr) || 0),
-      status: 'CLEARED',
-      createdAt: row.createdAt,
-    }));
+  const incomeTx = collapseIncomeRows(
+    ledgerRows.filter(row => row.source !== 'withdrawal'),
+  ).slice(0, 30);
 
   const withdrawTx = withdrawalRows.map(row => ({
     id: row.id,

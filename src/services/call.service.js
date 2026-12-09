@@ -11,6 +11,10 @@ const RING_TIMEOUT_MS = 45_000;
 /** Connected calls with no heartbeat for this long are treated as abandoned. */
 const STALE_CONNECTED_MS = 90_000;
 const ACTIVE_STATUSES = ['ringing', 'accepted', 'connected'];
+
+/** Every connected call ends here, on the server, for caller and receiver at once. */
+const CALL_TIME_LIMIT_SECONDS = 300;
+const limitTimers = new Map();
 // Lowest admin-set category rate (used only if a call has no rate of its own).
 const BASE_COIN_RATE = () => Number(getCallRatesByLevel()[3]) || 1;
 
@@ -180,7 +184,26 @@ async function publicCallHydrated(doc, opts = {}) {
 
 async function attachCallerBalance(callDoc) {
   const caller = await Caller.findOne({id: callDoc.callerId}).lean();
-  return publicCallHydrated(callDoc, {caller});
+  const payload = await publicCallHydrated(callDoc, {caller});
+  if (
+    payload &&
+    payload.remainingMinutes != null &&
+    callDoc.status === 'connected' &&
+    callDoc.connectedAt
+  ) {
+    // Talk time is billed in whole minutes on heartbeat, so minutes already
+    // talked but not yet billed must come off the remaining time now.
+    const elapsedSec = Math.max(
+      0,
+      (Date.now() - new Date(callDoc.connectedAt).getTime()) / 1000,
+    );
+    const unbilled = Math.max(
+      0,
+      Math.ceil(elapsedSec / 60) - (Number(callDoc.billedMinutes) || 0),
+    );
+    payload.remainingMinutes = Math.max(0, payload.remainingMinutes - unbilled);
+  }
+  return payload;
 }
 
 function emitToParticipants(call, event, extra = {}, receiverExtra = {}) {
@@ -224,6 +247,28 @@ function scheduleQueueAfterReceiverFree(receiverId, call = null) {
   }
 }
 
+function clearLimitTimer(callId) {
+  const timer = limitTimers.get(callId);
+  if (timer) {
+    clearTimeout(timer);
+    limitTimers.delete(callId);
+  }
+}
+
+/** Ends the call exactly CALL_TIME_LIMIT_SECONDS after it connected. */
+function scheduleCallTimeLimit(call) {
+  clearLimitTimer(call.id);
+  const endsAt =
+    new Date(call.connectedAt).getTime() + CALL_TIME_LIMIT_SECONDS * 1000;
+  const timer = setTimeout(() => {
+    limitTimers.delete(call.id);
+    endCall({role: 'system'}, call.id, 'time_limit').catch(err =>
+      console.error('[call.timeLimit]', err?.message || err),
+    );
+  }, Math.max(0, endsAt - Date.now()));
+  limitTimers.set(call.id, timer);
+}
+
 function clearRingTimer(callId) {
   const timer = ringTimers.get(callId);
   if (timer) {
@@ -250,6 +295,7 @@ async function forceCloseCall(call, endReason) {
     return call;
   }
   clearRingTimer(call.id);
+  clearLimitTimer(call.id);
   const now = new Date();
   const wasRinging = call.status === 'ringing';
   if (wasRinging) {
@@ -1066,6 +1112,7 @@ async function acceptCall(auth, callId) {
   call.connectedAt = now;
   call.lastHeartbeatAt = now;
   await call.save();
+  scheduleCallTimeLimit(call);
 
   if (isReceiver && call.receiverId) {
     Receiver.updateOne(
@@ -1199,9 +1246,11 @@ async function markMissed(callId) {
 
 async function endCall(auth, callId, reason) {
   const filter =
-    auth.role === 'receiver'
-      ? {id: callId, receiverId: auth.receiverId}
-      : {id: callId, callerId: auth.userId};
+    auth.role === 'system'
+      ? {id: callId}
+      : auth.role === 'receiver'
+        ? {id: callId, receiverId: auth.receiverId}
+        : {id: callId, callerId: auth.userId};
   const call = await Call.findOne(filter);
   if (!call) {
     const err = new Error('Call not found.');
@@ -1213,13 +1262,19 @@ async function endCall(auth, callId, reason) {
   }
 
   clearRingTimer(call.id);
+  clearLimitTimer(call.id);
   const now = new Date();
 
   if (call.connectedAt) {
-    call.durationSeconds = Math.max(
+    const elapsed = Math.max(
       0,
       Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
     );
+    // A call ended by the limit bills exactly the limit, even if the check ran late.
+    call.durationSeconds =
+      reason === 'time_limit'
+        ? Math.min(CALL_TIME_LIMIT_SECONDS, elapsed)
+        : elapsed;
     const callerAtEnd = await Caller.findOne({id: call.callerId});
     if (callerAtEnd) {
       settleCallBilling(call, callerAtEnd);
@@ -1306,6 +1361,10 @@ async function heartbeat(auth, callId) {
     0,
     Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
   );
+  if (call.durationSeconds >= CALL_TIME_LIMIT_SECONDS) {
+    // Backstop for the timer (e.g. after a server restart).
+    return endCall({role: 'system'}, call.id, 'time_limit');
+  }
 
   const caller = await Caller.findOne({id: call.callerId});
   if (!caller) {

@@ -45,7 +45,7 @@ async function findAdminById(id) {
 async function saveAdminOtp(email, purpose) {
   const hasEmailConfig = isEmailConfigured();
   // Prefer real 6-digit OTP when email works; otherwise use padded DEV_OTP.
-  const otp = hasEmailConfig
+  const otp = hasEmailConfig || process.env.NODE_ENV === 'production'
     ? generateAdminOtp()
     : String(config.devOtp || '123456').padStart(ADMIN_OTP_LENGTH, '0').slice(-ADMIN_OTP_LENGTH);
   const expiresAt = new Date(Date.now() + config.otpTtlMinutes * 60 * 1000);
@@ -63,19 +63,15 @@ async function saveAdminOtp(email, purpose) {
     purpose,
   });
 
-  console.log(
-    `[OTP] ${purpose} for ${email}: ${otp} (expires in ${config.otpTtlMinutes}m, emailed=${emailResult.sent})`,
-  );
+  if (process.env.NODE_ENV === 'production' === false) {
+    console.log(
+      `[OTP] ${purpose} for ${email}: ${otp} (expires in ${config.otpTtlMinutes}m, emailed=${emailResult.sent})`,
+    );
+  }
 
-  // Expose OTP when email wasn't delivered, or when sending to a non-inbox
-  // address (e.g. demo admin@callkaro.com) so local login still works.
-  const configuredInbox = String(config.emailUser || '').toLowerCase();
-  const canReceive =
-    Boolean(configuredInbox) && normalizedEmail === configuredInbox;
-  const exposeOtp = !emailResult.sent || !canReceive;
-
+  // Never returned to the client. The code only goes by email.
   return {
-    otp: exposeOtp ? otp : undefined,
+    otp: undefined,
     otpExpiresInMinutes: config.otpTtlMinutes,
     emailSent: emailResult.sent,
   };
@@ -135,7 +131,6 @@ async function login(email, password) {
     challengeToken,
     email: admin.email,
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
-    debugOtp: otpInfo.otp,
   };
 }
 
@@ -182,7 +177,6 @@ async function resendLoginOtp(challengeToken) {
   return {
     ok: true,
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
-    debugOtp: otpInfo.otp,
   };
 }
 
@@ -202,7 +196,6 @@ async function requestPasswordReset(email) {
     message: 'If an account exists, a reset code has been sent.',
     email: admin.email,
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
-    debugOtp: otpInfo.otp,
   };
 }
 

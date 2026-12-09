@@ -31,7 +31,6 @@ async function signup(req, res) {
         otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
         emailSent: otpInfo.emailSent,
         // Only returned when email is not configured (local fallback)
-        ...(otpInfo.otp ? {debugOtp: otpInfo.otp} : {}),
       },
       otpInfo.emailSent ? 'OTP sent successfully' : 'OTP generated (check server logs)',
       201,
@@ -120,7 +119,6 @@ async function forgotPassword(req, res) {
         email,
         otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
         emailSent: otpInfo.emailSent,
-        ...(otpInfo.otp ? {debugOtp: otpInfo.otp} : {}),
       },
       otpInfo.emailSent ? 'OTP sent successfully' : 'OTP generated (check server logs)',
     );
@@ -158,7 +156,6 @@ async function resendOtp(req, res) {
         email: String(email).toLowerCase(),
         otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
         emailSent: otpInfo.emailSent,
-        ...(otpInfo.otp ? {debugOtp: otpInfo.otp} : {}),
       },
       otpInfo.emailSent ? 'OTP sent successfully' : 'OTP generated (check server logs)',
     );

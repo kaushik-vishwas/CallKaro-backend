@@ -174,7 +174,7 @@ const config = {
    * Disabled in production unless ENABLE_QUICK_LOGIN=true.
    */
   enableQuickLogin:
-    String(process.env.ENABLE_QUICK_LOGIN || '').toLowerCase() === 'true' ||
+    String(process.env.ENABLE_QUICK_LOGIN || '').toLowerCase() === 'true' &&
     process.env.NODE_ENV !== 'production',
 };
 

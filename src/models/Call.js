@@ -24,6 +24,7 @@ const END_REASONS = [
   'stale',
   'receiver_went_online',
   'receiver_went_offline',
+  'time_limit',
 ];
 
 const callSchema = new mongoose.Schema(
