@@ -77,6 +77,13 @@ async function start() {
       console.error('[receiverAccountDeletion]', err?.message || err),
     );
   }, 5 * 60_000).unref();
+  // Weekly targets: credits each eligible reward once, after its window ends.
+  const weeklyTarget = require('./services/weeklyTarget.service');
+  setInterval(() => {
+    weeklyTarget.settleDueTargets().catch(err =>
+      console.error('[weeklyTarget.settle]', err?.message || err),
+    );
+  }, 10 * 60_000).unref();
   // Releases withdrawal holds once their waiting period has passed.
   const withdrawalRules = require('./services/withdrawalRules.service');
   setInterval(() => {

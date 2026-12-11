@@ -831,8 +831,44 @@ async function terminateReceiver(id, reason) {
   return getReceiverDetail(receiver.id);
 }
 
+/**
+ * Per-receiver list metrics shared by the admin and agent receiver tables.
+ * Same numbers the admin list shows: calls, talk time, coins split by source,
+ * and gross revenue.
+ */
+async function receiverListMetrics(receivers) {
+  const ids = receivers.map(r => r.id);
+  const [grossMap, callsMap, sourceMap, talkMap] = await Promise.all([
+    grossByReceiver({receiverIds: ids}),
+    connectedCallsByReceiver(ids),
+    giftAndChatInrByReceiver(ids),
+    talkSecondsByReceiver(ids),
+  ]);
+
+  const metrics = new Map();
+  for (const receiver of receivers) {
+    const coinsEarned = coinValue.inrToCoins(Number(receiver.earnings) || 0);
+    const split = withSourceBreakdown({coinsEarned}, sourceMap.get(receiver.id));
+    const talkSeconds = talkMap.get(receiver.id) || 0;
+    metrics.set(receiver.id, {
+      calls: callsMap.get(receiver.id) || 0,
+      revenue: Math.round(grossMap.get(receiver.id) || 0),
+      coinsEarned,
+      callCoinsEarned: split.callCoinsEarned,
+      giftCoinsEarned: split.giftCoinsEarned,
+      chatCoinsEarned: split.chatCoinsEarned,
+      talkSeconds,
+      talkTimeLabel: formatTalkTime(talkSeconds),
+    });
+  }
+  return metrics;
+}
+
 module.exports = {
   receiverStage,
+  receiverCode,
+  receiverListMetrics,
+  formatTalkTime,
   listReceivers,
   getReceiverStats,
   getReceiverDetail,

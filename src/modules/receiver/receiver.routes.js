@@ -8,6 +8,11 @@ const router = express.Router();
 
 router.post('/login', receiverController.login);
 router.get('/me', receiverAuthRequired, receiverController.me);
+router.get(
+  '/weekly-target',
+  receiverAuthRequired,
+  require('../../controllers/weeklyTarget.controller').receiverView,
+);
 router.get('/profile', receiverAuthRequired, receiverController.getProfile);
 router.patch('/profile', receiverAuthRequired, receiverController.updateProfile);
 router.patch('/online', receiverAuthRequired, receiverController.setOnline);

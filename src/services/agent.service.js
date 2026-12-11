@@ -314,9 +314,24 @@ async function listReceivers(agentId, {status, q} = {}) {
     return String(a.name || '').localeCompare(String(b.name || ''));
   });
 
-  return receivers.map((receiver, index) =>
-    publicReceiverListItem(receiver, index + 1),
-  );
+  const adminReceivers = require('./adminReceivers.service');
+  const [agent, metrics] = await Promise.all([
+    findAgentById(agentId),
+    adminReceivers.receiverListMetrics(receivers),
+  ]);
+  const agentCode = agent?.agentCode
+    ? agent.agentCode.startsWith('#')
+      ? agent.agentCode
+      : `#${agent.agentCode}`
+    : '';
+
+  return receivers.map((receiver, index) => ({
+    ...publicReceiverListItem(receiver, index + 1),
+    code: adminReceivers.receiverCode(receiver),
+    agentName: agent?.name || '—',
+    agentCode,
+    ...metrics.get(receiver.id),
+  }));
 }
 
 async function listPendingApprovals(agentId) {

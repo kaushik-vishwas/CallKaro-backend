@@ -18,6 +18,7 @@ async function login(req, res) {
         challengeToken: result.challengeToken,
         email: result.email,
         otpExpiresInMinutes: result.otpExpiresInMinutes,
+        debugOtp: result.debugOtp,
       },
       '2FA code sent',
     );
@@ -65,6 +66,7 @@ async function resend2fa(req, res) {
       res,
       {
         otpExpiresInMinutes: result.otpExpiresInMinutes,
+        debugOtp: result.debugOtp,
       },
       'Verification code resent',
     );

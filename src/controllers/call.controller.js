@@ -104,7 +104,7 @@ async function end(req, res) {
 
 async function heartbeat(req, res) {
   try {
-    const call = await callService.heartbeat(req.auth, req.params.id);
+    const call = await callService.heartbeat(req.auth, req.params.id, req.body);
     return ok(
       res,
       {call: withMediaCredentials(call, req.auth)},

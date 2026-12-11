@@ -413,6 +413,11 @@ async function creditShares(transaction, agentId) {
       .catch(() => undefined);
   }
 
+  // Refresh weekly-target progress for this receiver (never blocks the gift).
+  require('./weeklyTarget.service')
+    .syncReceiver(transaction.receiverId)
+    .catch(err => console.error('[weeklyTarget.sync]', err?.message || err));
+
   return {receiverInr, agentInr, adminInr};
 }
 

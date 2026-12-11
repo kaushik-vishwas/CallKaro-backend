@@ -74,6 +74,16 @@ const callSchema = new mongoose.Schema(
     receiverCoinsCredited: {type: Number, default: 0},
     /** INR credited to receiver wallet from this call. */
     receiverEarningsInr: {type: Number, default: 0},
+    /** Server call clock: time with media down is excluded from billing. */
+    pausedMs: {type: Number, default: 0},
+    pauseStartedAt: {type: Date, default: null},
+    pauseDetectedAt: {type: Date, default: null},
+    callerSeenAt: {type: Date, default: null},
+    receiverSeenAt: {type: Date, default: null},
+    callerMediaOk: {type: Boolean, default: true},
+    receiverMediaOk: {type: Boolean, default: true},
+    /** Short lock so only one billing settlement runs for a call at a time. */
+    billingLockUntil: {type: Date, default: null},
     gifts: {
       type: [
         {

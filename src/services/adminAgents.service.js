@@ -7,6 +7,7 @@ const Receiver = require('../models/Receiver');
 const {agentShareRate} = require('./callSplit.service');
 const {grossByReceiver, grossSum} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
+const {receiverListMetrics, formatTalkTime} = require('./adminReceivers.service');
 
 function formatDateLabel(date) {
   if (!date) return '';
@@ -90,7 +91,7 @@ async function getReceiverMetricsByAgentIds(agentIds) {
   ]);
 
   const agentReceivers = agentIds.length
-    ? await Receiver.find({agentId: {$in: agentIds}}).select('id agentId pendingEarnings').lean()
+    ? await Receiver.find({agentId: {$in: agentIds}}).select('id agentId pendingEarnings earnings').lean()
     : [];
   const grossMap = await grossByReceiver({receiverIds: agentReceivers.map(r => r.id)});
   const grossByAgent = new Map();
@@ -100,11 +101,23 @@ async function getReceiverMetricsByAgentIds(agentIds) {
     pendingByAgent.set(r.agentId, (pendingByAgent.get(r.agentId) || 0) + (Number(r.pendingEarnings) || 0));
   }
 
+  // Sum the same per-receiver metrics the receivers table shows (calls, talk time, coins by source).
+  const perReceiver = await receiverListMetrics(agentReceivers);
+  const sumsByAgent = new Map();
+  for (const r of agentReceivers) {
+    const m = perReceiver.get(r.id);
+    if (!m) continue;
+    const sums = sumsByAgent.get(r.agentId) || {calls: 0, talkSeconds: 0, coinsEarned: 0, callCoinsEarned: 0, giftCoinsEarned: 0, chatCoinsEarned: 0};
+    for (const key of Object.keys(sums)) sums[key] += Number(m[key]) || 0;
+    sumsByAgent.set(r.agentId, sums);
+  }
+
   const map = new Map();
   for (const row of rows) {
     const earnings = row.earnings || 0;
     const revenue = Math.round(grossByAgent.get(row._id) || 0);
     const commission = Math.round(earnings * agentShareRate());
+    const sums = sumsByAgent.get(row._id) || {};
     map.set(row._id, {
       receivers: row.receivers || 0,
       activeReceivers: row.activeReceivers || 0,
@@ -115,6 +128,12 @@ async function getReceiverMetricsByAgentIds(agentIds) {
       commission,
       pending: Math.round((pendingByAgent.get(row._id) || 0) * agentShareRate()),
       totalCalls: row.totalCalls || 0,
+      calls: sums.calls || 0,
+      talkSeconds: sums.talkSeconds || 0,
+      coinsEarned: sums.coinsEarned || 0,
+      callCoinsEarned: sums.callCoinsEarned || 0,
+      giftCoinsEarned: sums.giftCoinsEarned || 0,
+      chatCoinsEarned: sums.chatCoinsEarned || 0,
     });
   }
   return map;
@@ -131,6 +150,12 @@ function emptyMetrics() {
     commission: 0,
     pending: 0,
     totalCalls: 0,
+    calls: 0,
+    talkSeconds: 0,
+    coinsEarned: 0,
+    callCoinsEarned: 0,
+    giftCoinsEarned: 0,
+    chatCoinsEarned: 0,
   };
 }
 
@@ -150,6 +175,12 @@ function toListItem(agent, metrics, rank) {
     joinedAt: formatDateLabel(agent.createdAt),
     lastActive: formatRelative(agent.updatedAt),
     receivers: m.receivers,
+    calls: m.calls || 0,
+    talkTimeLabel: formatTalkTime(m.talkSeconds || 0),
+    coinsEarned: m.coinsEarned || 0,
+    callCoinsEarned: m.callCoinsEarned || 0,
+    giftCoinsEarned: m.giftCoinsEarned || 0,
+    chatCoinsEarned: m.chatCoinsEarned || 0,
     // Real figures: receivers' total earnings, the agent's stored earnings,
     // and what is still unpaid (no agent payouts are recorded yet, so all of it).
     revenue: m.earnings,

@@ -21,6 +21,7 @@ const rewardCampaignController = require('../../controllers/rewardCampaign.contr
 const rechargeOfferController = require('../../controllers/rechargeOffer.controller');
 const pushController = require('../../controllers/pushNotification.controller');
 const withdrawalRulesController = require('../../controllers/adminWithdrawalRules.controller');
+const weeklyTargetController = require('../../controllers/weeklyTarget.controller');
 
 const router = express.Router();
 
@@ -307,6 +308,13 @@ router.get(
   adminGiftsController.listTransactions,
 );
 router.get('/gifts/summary', adminAuthRequired, adminGiftsController.getSummary);
+
+// Weekly coin targets (company → receiver). 'settle' is declared before ':id' routes.
+router.get('/weekly-targets', adminAuthRequired, weeklyTargetController.listTargets);
+router.post('/weekly-targets', adminAuthRequired, weeklyTargetController.createTarget);
+router.post('/weekly-targets/settle', adminAuthRequired, weeklyTargetController.settle);
+router.get('/weekly-targets/:id/report', adminAuthRequired, weeklyTargetController.getReport);
+router.patch('/weekly-targets/:id', adminAuthRequired, weeklyTargetController.updateTarget);
 
 router.get(
   '/reward-campaigns',

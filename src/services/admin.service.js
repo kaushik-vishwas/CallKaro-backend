@@ -69,9 +69,10 @@ async function saveAdminOtp(email, purpose) {
     );
   }
 
-  // Never returned to the client. The code only goes by email.
+  // Production: never returned to the client (email only).
+  // Non-production: returned as debugOtp so the admin panel can show it on screen.
   return {
-    otp: undefined,
+    otp: process.env.NODE_ENV === 'production' ? undefined : otp,
     otpExpiresInMinutes: config.otpTtlMinutes,
     emailSent: emailResult.sent,
   };
@@ -131,6 +132,7 @@ async function login(email, password) {
     challengeToken,
     email: admin.email,
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
+    debugOtp: otpInfo.otp,
   };
 }
 
@@ -177,6 +179,7 @@ async function resendLoginOtp(challengeToken) {
   return {
     ok: true,
     otpExpiresInMinutes: otpInfo.otpExpiresInMinutes,
+    debugOtp: otpInfo.otp,
   };
 }
 

@@ -14,7 +14,7 @@ const earningLedgerSchema = new mongoose.Schema(
     callerId: {type: String, default: null, index: true},
     source: {
       type: String,
-      enum: ['chat', 'video_call', 'gift', 'adjustment', 'withdrawal'],
+      enum: ['chat', 'video_call', 'gift', 'adjustment', 'withdrawal', 'weekly_target'],
       required: true,
       index: true,
     },

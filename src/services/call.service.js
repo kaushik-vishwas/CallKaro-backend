@@ -6,8 +6,15 @@ const {getIo} = require('../realtime/io');
 const GiftTransaction = require('../models/GiftTransaction');
 const giftService = require('./gift.service');
 const {GIFT_CATEGORIES} = require('../models/Gift');
+const callBilling = require('./callBilling');
 
 const RING_TIMEOUT_MS = 45_000;
+/** How long one settlement may hold a call's billing lock before others can take it. */
+const BILLING_LOCK_MS = 8_000;
+/** Checks connected calls whose clients have gone silent (no heartbeat). */
+const PRESENCE_SWEEP_MS = 3_000;
+/** Caller wallet fields that billing changes; persisted as atomic increments. */
+const WALLET_FIELDS = ['coins', 'promoCoins', 'rewardCoins', 'welcomeTalkMinutes'];
 /** Connected calls with no heartbeat for this long are treated as abandoned. */
 const STALE_CONNECTED_MS = 90_000;
 const ACTIVE_STATUSES = ['ringing', 'accepted', 'connected'];
@@ -129,6 +136,13 @@ function publicCall(doc, {includeProvider = true, caller = null} = {}) {
     connectedAt: row.connectedAt,
     endedAt: row.endedAt,
     durationSeconds: row.durationSeconds || 0,
+    // Server clock for both apps: billable seconds (pause excluded) at serverTime.
+    billableSeconds:
+      row.status === 'connected'
+        ? callBilling.billableSecondsAt(row, Date.now())
+        : Number(row.durationSeconds) || 0,
+    paused: row.pauseStartedAt != null,
+    serverTime: new Date().toISOString(),
     billedMinutes: billed,
     coinsCharged: row.coinsCharged || 0,
     giftsCoinsCharged,
@@ -255,18 +269,43 @@ function clearLimitTimer(callId) {
   }
 }
 
-/** Ends the call exactly CALL_TIME_LIMIT_SECONDS after it connected. */
-function scheduleCallTimeLimit(call) {
+/**
+ * Ends the call once CALL_TIME_LIMIT_SECONDS of billable time have passed.
+ * Paused (disconnected) time does not count, so the limit is re-checked then.
+ */
+function scheduleCallTimeLimit(call, delayMs = CALL_TIME_LIMIT_SECONDS * 1000) {
   clearLimitTimer(call.id);
-  const endsAt =
-    new Date(call.connectedAt).getTime() + CALL_TIME_LIMIT_SECONDS * 1000;
   const timer = setTimeout(() => {
     limitTimers.delete(call.id);
-    endCall({role: 'system'}, call.id, 'time_limit').catch(err =>
+    checkTimeLimit(call.id).catch(err =>
       console.error('[call.timeLimit]', err?.message || err),
     );
-  }, Math.max(0, endsAt - Date.now()));
+  }, Math.max(1000, delayMs));
   limitTimers.set(call.id, timer);
+}
+
+async function checkTimeLimit(callId) {
+  const outcome = await withBillingLock(callId, async call => {
+    if (call.status !== 'connected' || !call.connectedAt) {
+      return {skip: true};
+    }
+    const billable = callBilling.billableSecondsAt(call, Date.now());
+    if (billable < CALL_TIME_LIMIT_SECONDS) {
+      return {again: (CALL_TIME_LIMIT_SECONDS - billable) * 1000 + 250};
+    }
+    await settleAndEndLocked(call, {endReason: 'time_limit', endAtMs: Date.now()});
+    return {ended: true, call};
+  });
+  if (outcome.busy) {
+    // Another settlement holds the lock; check again shortly.
+    scheduleCallTimeLimit({id: callId}, 1000);
+  }
+  if (outcome.again) {
+    scheduleCallTimeLimit({id: callId}, outcome.again);
+  }
+  if (outcome.ended) {
+    await afterCallEnded(outcome.call);
+  }
 }
 
 function clearRingTimer(callId) {
@@ -625,8 +664,25 @@ async function syncReceiverCallEarnings(call) {
     return {ok: true, creditedCoins: 0, amountInr: 0};
   }
 
+  // Claim these minutes first (compare-and-set). If an overlapping run already
+  // claimed them, this one does nothing, so the receiver is never credited twice.
+  const claim = await Call.updateOne(
+    {id: call.id, receiverCoinsCredited: already},
+    {$set: {receiverCoinsCredited: already + delta}},
+  );
+  if (claim.modifiedCount !== 1) {
+    const fresh = await Call.findOne({id: call.id})
+      .select('receiverCoinsCredited receiverEarningsInr')
+      .lean();
+    call.receiverCoinsCredited = Number(fresh?.receiverCoinsCredited) || 0;
+    call.receiverEarningsInr = Number(fresh?.receiverEarningsInr) || 0;
+    return {ok: true, creditedCoins: 0, amountInr: 0};
+  }
+
   const earningsService = require('./earnings.service');
-  const credit = await earningsService.creditReceiverFromCoins({
+  let credit;
+  try {
+    credit = await earningsService.creditReceiverFromCoins({
     receiverId: call.receiverId,
     callerId: call.callerId,
     coins: delta,
@@ -637,7 +693,15 @@ async function syncReceiverCallEarnings(call) {
       billedMinutes: call.billedMinutes,
       sharePerMinute: share,
     },
-  });
+    });
+  } catch (err) {
+    // The credit did not happen: release the claim so the minutes can be retried.
+    await Call.updateOne(
+      {id: call.id},
+      {$set: {receiverCoinsCredited: already}},
+    ).catch(() => undefined);
+    throw err;
+  }
 
   call.receiverCoinsCredited = already + delta;
   call.receiverEarningsInr =
@@ -660,6 +724,76 @@ async function syncReceiverCallEarnings(call) {
     creditedCoins: delta,
     amountInr: credit.amountInr || 0,
   };
+}
+
+/** Takes the per-call billing lock atomically. False if another settlement holds it. */
+async function acquireBillingLock(callId) {
+  const now = new Date();
+  const res = await Call.updateOne(
+    {
+      id: callId,
+      $or: [{billingLockUntil: null}, {billingLockUntil: {$lt: now}}],
+    },
+    {$set: {billingLockUntil: new Date(now.getTime() + BILLING_LOCK_MS)}},
+  );
+  return res.modifiedCount === 1;
+}
+
+async function releaseBillingLock(callId) {
+  await Call.updateOne({id: callId}, {$set: {billingLockUntil: null}}).catch(
+    () => undefined,
+  );
+}
+
+/**
+ * Runs fn(freshCall) while holding the call's billing lock, so overlapping
+ * heartbeats, sweeps and end requests settle the call one at a time.
+ * Returns {busy: true} or {missing: true} when the lock or call is unavailable.
+ */
+async function withBillingLock(callId, fn, {retries = 20, delayMs = 100} = {}) {
+  let locked = false;
+  for (let i = 0; i <= retries && !locked; i += 1) {
+    locked = await acquireBillingLock(callId);
+    if (!locked) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+  if (!locked) {
+    return {busy: true};
+  }
+  try {
+    const call = await Call.findOne({id: callId});
+    if (!call) {
+      return {missing: true};
+    }
+    return await fn(call);
+  } finally {
+    await releaseBillingLock(callId);
+  }
+}
+
+function walletSnapshot(caller) {
+  return Object.fromEntries(
+    WALLET_FIELDS.map(field => [field, Number(caller[field]) || 0]),
+  );
+}
+
+/**
+ * Writes only the wallet changes billing made, as atomic increments, so a
+ * recharge or reward that happened meanwhile is never overwritten.
+ */
+async function persistCallerWalletChange(callerId, before, callerDoc) {
+  const after = walletSnapshot(callerDoc);
+  const $inc = {};
+  for (const field of WALLET_FIELDS) {
+    const delta = after[field] - before[field];
+    if (delta !== 0) {
+      $inc[field] = delta;
+    }
+  }
+  if (Object.keys($inc).length > 0) {
+    await Caller.updateOne({id: callerId}, {$inc});
+  }
 }
 
 async function findActiveForUser(auth) {
@@ -1121,28 +1255,43 @@ async function acceptCall(auth, callId) {
     ).catch(() => undefined);
   }
 
-  // First minute charged when call connects.
-  const caller = await Caller.findOne({id: call.callerId});
-  if (caller) {
-    const charged = chargeOneMinute(caller, call.coinRatePerMinute, call);
-    if (!charged.ok) {
-      call.status = 'ended';
-      call.endedAt = now;
-      call.endReason = 'insufficient_coins';
-      await call.save();
-      emitToParticipants(call, 'call:ended');
-      const err = new Error('Caller ran out of coins.');
-      err.statusCode = 402;
-      throw err;
+  // First minute charged when call connects (under the billing lock, like every settlement).
+  const charge = await withBillingLock(call.id, async locked => {
+    const caller = await Caller.findOne({id: locked.callerId});
+    if (!caller) {
+      return {ok: true};
     }
-    await caller.save();
-    await syncReceiverCallEarnings(call);
-    await call.save();
+    const before = walletSnapshot(caller);
+    const charged = chargeOneMinute(caller, locked.coinRatePerMinute, locked);
+    if (!charged.ok) {
+      locked.status = 'ended';
+      locked.endedAt = now;
+      locked.endReason = 'insufficient_coins';
+      await locked.save();
+      return {ok: false};
+    }
+    await persistCallerWalletChange(locked.callerId, before, caller);
+    await syncReceiverCallEarnings(locked);
+    await locked.save();
+    return {ok: true};
+  });
+  if (charge.busy || charge.missing) {
+    const err = new Error('Call is busy, try again.');
+    err.statusCode = 409;
+    throw err;
+  }
+  if (!charge.ok) {
+    emitToParticipants(call, 'call:ended');
+    const err = new Error('Caller ran out of coins.');
+    err.statusCode = 402;
+    throw err;
   }
 
-  emitToParticipants(call, 'call:accepted');
-  emitToParticipants(call, 'call:connected');
-  return publicCallHydrated(call, {caller});
+  const latest = (await Call.findOne({id: call.id})) || call;
+  const caller = await Caller.findOne({id: call.callerId});
+  emitToParticipants(latest, 'call:accepted');
+  emitToParticipants(latest, 'call:connected');
+  return publicCallHydrated(latest, {caller});
 }
 
 async function rejectCall(auth, callId) {
@@ -1261,37 +1410,62 @@ async function endCall(auth, callId, reason) {
     return publicCallHydrated(call);
   }
 
+  const endReason =
+    reason ||
+    (auth.role === 'receiver' ? 'receiver_hangup' : 'caller_hangup');
+  const result = await withBillingLock(callId, async locked => {
+    if (!ACTIVE_STATUSES.includes(locked.status) && locked.status !== 'accepted') {
+      return {call: locked, alreadyEnded: true};
+    }
+    await settleAndEndLocked(locked, {endReason, endAtMs: Date.now()});
+    return {call: locked};
+  });
+  if (result.busy || result.missing) {
+    const err = new Error('Call is busy, try again.');
+    err.statusCode = 409;
+    throw err;
+  }
+  if (result.alreadyEnded) {
+    return publicCallHydrated(result.call);
+  }
+  return afterCallEnded(result.call);
+}
+
+/**
+ * Under the billing lock: bills exactly the billable time (pause excluded),
+ * then marks the call ended. Safe to call once; callers check status first.
+ */
+async function settleAndEndLocked(call, {endReason, endAtMs}) {
   clearRingTimer(call.id);
   clearLimitTimer(call.id);
   const now = new Date();
 
   if (call.connectedAt) {
-    const elapsed = Math.max(
-      0,
-      Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
-    );
+    const billable = callBilling.billableSecondsAt(call, endAtMs);
     // A call ended by the limit bills exactly the limit, even if the check ran late.
     call.durationSeconds =
-      reason === 'time_limit'
-        ? Math.min(CALL_TIME_LIMIT_SECONDS, elapsed)
-        : elapsed;
+      endReason === 'time_limit'
+        ? Math.min(CALL_TIME_LIMIT_SECONDS, billable)
+        : billable;
     const callerAtEnd = await Caller.findOne({id: call.callerId});
     if (callerAtEnd) {
+      const before = walletSnapshot(callerAtEnd);
       settleCallBilling(call, callerAtEnd);
-      await callerAtEnd.save();
+      await persistCallerWalletChange(call.callerId, before, callerAtEnd);
     }
   }
 
   call.status = 'ended';
   call.endedAt = now;
-  call.endReason =
-    reason ||
-    (auth.role === 'receiver' ? 'receiver_hangup' : 'caller_hangup');
+  call.endReason = endReason;
   if (call.connectedAt) {
     await syncReceiverCallEarnings(call);
   }
   await call.save();
+}
 
+/** Side effects after a call has ended (run outside the lock). */
+async function afterCallEnded(call) {
   if (call.endReason === 'failed') {
     // An app ended the call because media failed.
     require('./failureEvent.service').recordServerFailure('call', 'connection', {
@@ -1340,56 +1514,115 @@ async function endCall(auth, callId, reason) {
   return attachCallerBalance(call);
 }
 
-async function heartbeat(auth, callId) {
-  const filter =
-    auth.role === 'receiver'
-      ? {id: callId, receiverId: auth.receiverId}
-      : {id: callId, callerId: auth.userId};
-  const call = await Call.findOne(filter);
-  if (!call) {
-    const err = new Error('Call not found.');
-    err.statusCode = 404;
-    throw err;
-  }
+/**
+ * Bills the call up to `nowMs` under the lock: applies the presence rules,
+ * pauses or ends the call if a side is gone, otherwise charges the billable minutes.
+ * Returns {call, endedBy} where endedBy is set when this step ended the call.
+ */
+async function tickLocked(call, {role = null, mediaOk = true, nowMs = Date.now()}) {
   if (call.status !== 'connected' || !call.connectedAt) {
-    return attachCallerBalance(call);
+    return {call};
   }
 
-  const now = new Date();
-  call.lastHeartbeatAt = now;
-  call.durationSeconds = Math.max(
-    0,
-    Math.floor((now.getTime() - new Date(call.connectedAt).getTime()) / 1000),
-  );
+  const presence = callBilling.evaluatePresence(call, {role, nowMs, mediaOk});
+  if (role) {
+    call.lastHeartbeatAt = new Date(nowMs);
+  }
+  if (presence.shouldFail) {
+    // Reconnect grace expired: settle up to the moment the media dropped.
+    await settleAndEndLocked(call, {endReason: 'failed', endAtMs: nowMs});
+    return {call, endedBy: 'failed'};
+  }
+
+  call.durationSeconds = callBilling.billableSecondsAt(call, nowMs);
   if (call.durationSeconds >= CALL_TIME_LIMIT_SECONDS) {
-    // Backstop for the timer (e.g. after a server restart).
-    return endCall({role: 'system'}, call.id, 'time_limit');
+    await settleAndEndLocked(call, {endReason: 'time_limit', endAtMs: nowMs});
+    return {call, endedBy: 'time_limit'};
   }
 
   const caller = await Caller.findOne({id: call.callerId});
   if (!caller) {
-    return attachCallerBalance(call);
+    await call.save();
+    return {call};
   }
+  const before = walletSnapshot(caller);
   const settle = settleCallBilling(call, caller);
+  await persistCallerWalletChange(call.callerId, before, caller);
   if (!settle.ok) {
     call.status = 'ended';
-    call.endedAt = now;
+    call.endedAt = new Date(nowMs);
     call.endReason = 'insufficient_coins';
     await syncReceiverCallEarnings(call);
-    await caller.save();
     await call.save();
-    emitToParticipants(call, 'call:ended', {forceEnd: true});
-    require('./receiverRouting.service')
-      .clearReceiverBusyIfIdle(call.receiverId)
-      .catch(() => undefined);
-    return attachCallerBalance(call);
+    return {call, endedBy: 'insufficient_coins'};
   }
-  await caller.save();
 
   await syncReceiverCallEarnings(call);
   await call.save();
-  return attachCallerBalance(call);
+  return {call};
 }
+
+async function heartbeat(auth, callId, body = {}) {
+  const filter =
+    auth.role === 'receiver'
+      ? {id: callId, receiverId: auth.receiverId}
+      : {id: callId, callerId: auth.userId};
+  const owned = await Call.exists(filter);
+  if (!owned) {
+    const err = new Error('Call not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const role = auth.role === 'receiver' ? 'receiver' : 'caller';
+  const mediaOk = body?.mediaOk !== false;
+  const result = await withBillingLock(callId, locked =>
+    tickLocked(locked, {role, mediaOk}),
+  );
+  if (result.busy || result.missing) {
+    // Another settlement is running; it already has the latest state.
+    return attachCallerBalance(await Call.findOne({id: callId}));
+  }
+  if (result.endedBy === 'insufficient_coins') {
+    emitToParticipants(result.call, 'call:ended', {forceEnd: true});
+    require('./receiverRouting.service')
+      .clearReceiverBusyIfIdle(result.call.receiverId)
+      .catch(() => undefined);
+    return attachCallerBalance(result.call);
+  }
+  if (result.endedBy) {
+    return afterCallEnded(result.call);
+  }
+  return attachCallerBalance(result.call);
+}
+
+/** Connected calls whose clients stopped beating: runs the presence rules for them. */
+async function sweepConnectedCalls() {
+  const rows = await Call.find({status: 'connected', connectedAt: {$ne: null}})
+    .select('id')
+    .limit(200)
+    .lean();
+  for (const row of rows) {
+    try {
+      const result = await withBillingLock(row.id, locked =>
+        tickLocked(locked, {role: null}),
+      );
+      if (result.endedBy === 'insufficient_coins') {
+        emitToParticipants(result.call, 'call:ended', {forceEnd: true});
+      } else if (result.endedBy) {
+        await afterCallEnded(result.call);
+      }
+    } catch (err) {
+      console.error('[call.sweep]', err?.message || err);
+    }
+  }
+}
+
+setInterval(() => {
+  sweepConnectedCalls().catch(err =>
+    console.error('[call.sweep]', err?.message || err),
+  );
+}, PRESENCE_SWEEP_MS).unref?.();
 
 async function getCall(auth, callId) {
   const call = await Call.findOne({id: callId});
