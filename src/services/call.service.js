@@ -21,6 +21,8 @@ const ACTIVE_STATUSES = ['ringing', 'accepted', 'connected'];
 
 /** Every connected call ends here, on the server, for caller and receiver at once. */
 const CALL_TIME_LIMIT_SECONDS = 300;
+/** While a caller can still pay for the next minute, re-check this often. */
+const LIMIT_RECHECK_MS = 60 * 1000;
 const limitTimers = new Map();
 // Lowest admin-set category rate (used only if a call has no rate of its own).
 const BASE_COIN_RATE = () => Number(getCallRatesByLevel()[3]) || 1;
@@ -293,6 +295,11 @@ async function checkTimeLimit(callId) {
     if (billable < CALL_TIME_LIMIT_SECONDS) {
       return {again: (CALL_TIME_LIMIT_SECONDS - billable) * 1000 + 250};
     }
+    // Past the limit: keep going while the caller can pay for the next minute.
+    // Billing (tickLocked) ends the call with insufficient_coins when they can't.
+    if (await callerCanContinue(call)) {
+      return {again: LIMIT_RECHECK_MS};
+    }
     await settleAndEndLocked(call, {endReason: 'time_limit', endAtMs: Date.now()});
     return {ended: true, call};
   });
@@ -557,6 +564,14 @@ async function getBusyReceiverIds(receiverIds = []) {
     }
   }
   return busy;
+}
+
+/** True when the caller can pay for the call's next minute (welcome minutes or coins). */
+async function callerCanContinue(call) {
+  const caller = await Caller.findOne({id: call.callerId}).lean();
+  if (!caller) return false;
+  const result = await assertCanAffordMinute(caller, call.coinRatePerMinute);
+  return result.ok;
 }
 
 async function assertCanAffordMinute(caller, coinRate) {
@@ -1535,7 +1550,7 @@ async function tickLocked(call, {role = null, mediaOk = true, nowMs = Date.now()
   }
 
   call.durationSeconds = callBilling.billableSecondsAt(call, nowMs);
-  if (call.durationSeconds >= CALL_TIME_LIMIT_SECONDS) {
+  if (call.durationSeconds >= CALL_TIME_LIMIT_SECONDS && !(await callerCanContinue(call))) {
     await settleAndEndLocked(call, {endReason: 'time_limit', endAtMs: nowMs});
     return {call, endedBy: 'time_limit'};
   }
