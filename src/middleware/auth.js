@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const {config} = require('../config');
 const {fail} = require('../utils/response');
+const {isReceiverLockedOut, receiverLockoutMessage} = require('../utils/receiverAccess');
 
 function signToken(user, {role = 'caller', sid = null} = {}) {
   return jwt.sign(
@@ -89,8 +90,11 @@ async function authRequired(req, res, next) {
       if (caller.activeSessionId && payload.sid !== caller.activeSessionId) {
         return fail(res, SIGNED_OUT_ELSEWHERE, 401);
       }
-      if (caller.isBlocked || caller.isSuspended) {
-        return fail(res, 'Your account is no longer active. Contact support.', 401);
+      if (caller.isBlocked) {
+        return fail(res, 'Your account has been blocked. Contact support.', 401);
+      }
+      if (caller.isSuspended) {
+        return fail(res, 'Your account has been suspended. Contact support.', 401);
       }
     } catch {
       return fail(res, 'Could not verify your account. Try again.', 500);
@@ -167,10 +171,14 @@ async function receiverAuthRequired(req, res, next) {
   try {
     const Receiver = require('../models/Receiver');
     const receiver = await Receiver.findOne({id: req.auth.receiverId})
-      .select('deletedAt activeSessionId')
+      .select('deletedAt activeSessionId status blockedAt')
       .lean();
     if (!receiver || receiver.deletedAt) {
       return fail(res, 'This account has been deleted.', 401);
+    }
+    // Suspended or blocked receivers lose access on their next request (401 signs the app out).
+    if (isReceiverLockedOut(receiver)) {
+      return fail(res, receiverLockoutMessage(receiver), 401);
     }
     if (receiver.activeSessionId && req.auth.sid !== receiver.activeSessionId) {
       return fail(res, SIGNED_OUT_ELSEWHERE, 401);

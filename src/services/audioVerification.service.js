@@ -109,17 +109,41 @@ function toGender(label) {
   return null;
 }
 
-/** Ask the local voice-service for label scores for the WAV bytes (with a timeout). */
+/**
+ * Where the classifier runs. Exactly one provider is used; there is no fallback between them.
+ *  - 'huggingface': our dedicated Hugging Face Inference Endpoint (HF_VOICE_GENDER_ENDPOINT_URL),
+ *    authenticated with HF_API_TOKEN. Nothing is installed on this server.
+ *  - 'local': the voice-service process at VOICE_GENDER_SERVICE_URL (development only).
+ */
+function classifierTarget() {
+  if (config.voiceGenderProvider === 'huggingface') {
+    return {
+      url: config.hfVoiceGenderEndpointUrl,
+      headers: {Authorization: `Bearer ${config.hfApiToken}`},
+    };
+  }
+  if (config.voiceGenderProvider === 'local') {
+    return {url: config.voiceGenderServiceUrl, headers: {}};
+  }
+  throw new VoiceServiceError(
+    `Unknown VOICE_GENDER_PROVIDER "${config.voiceGenderProvider}".`,
+  );
+}
+
+/** Send the WAV bytes to the classifier and return [{label, score}] (with a timeout). */
 async function classifyGender(wavBuffer) {
+  const target = classifierTarget();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.voiceGenderTimeoutMs);
   let response;
   try {
-    response = await fetch(config.voiceGenderServiceUrl, {
+    response = await fetch(target.url, {
       method: 'POST',
-      headers: {'Content-Type': 'audio/wav'},
+      headers: {'Content-Type': 'audio/wav', ...target.headers},
       body: wavBuffer,
       signal: controller.signal,
+      // Never follow redirects: the Authorization header must only reach the configured endpoint.
+      redirect: 'error',
     });
   } catch (error) {
     clearTimeout(timer);
@@ -240,8 +264,18 @@ async function evaluateVoice({declaredGender, audioBuffer}) {
   };
 }
 
+/** True only when the selected provider has everything it needs. Never falls back to another provider. */
 function isConfigured() {
-  return Boolean(config.voiceGenderServiceUrl);
+  if (config.voiceGenderProvider === 'huggingface') {
+    return Boolean(
+      config.hfApiToken &&
+        /^https:\/\/[^\s/]+\S*$/.test(config.hfVoiceGenderEndpointUrl),
+    );
+  }
+  if (config.voiceGenderProvider === 'local') {
+    return Boolean(config.voiceGenderServiceUrl);
+  }
+  return false;
 }
 
 module.exports = {

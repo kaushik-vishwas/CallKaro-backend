@@ -1,5 +1,6 @@
 const Call = require('../models/Call');
 const Caller = require('../models/Caller');
+const FIRST_GIFT_RECHARGE_MESSAGE = 'Recharge to send your first gift.';
 const Receiver = require('../models/Receiver');
 const {config} = require('../config');
 const {getIo} = require('../realtime/io');
@@ -100,6 +101,8 @@ function mapGifts(list) {
     emoji: item.emoji || '🎁',
     category: item.category || 'Flowers',
     coins: Number(item.coins || 0),
+    quantity: Math.max(1, Number(item.quantity) || 1),
+    unitCoins: Number(item.unitCoins || 0),
     sentAt: item.sentAt,
   }));
 }
@@ -201,23 +204,22 @@ async function publicCallHydrated(doc, opts = {}) {
 async function attachCallerBalance(callDoc) {
   const caller = await Caller.findOne({id: callDoc.callerId}).lean();
   const payload = await publicCallHydrated(callDoc, {caller});
-  if (
-    payload &&
-    payload.remainingMinutes != null &&
-    callDoc.status === 'connected' &&
-    callDoc.connectedAt
-  ) {
-    // Talk time is billed in whole minutes on heartbeat, so minutes already
-    // talked but not yet billed must come off the remaining time now.
-    const elapsedSec = Math.max(
+  if (!payload || payload.remainingMinutes == null) {
+    return payload;
+  }
+  // payload.remainingMinutes = whole minutes the balance pays for, after minutes already charged.
+  // Talk time on the billing clock (pauses stop it): minutes charged so far cover
+  // billedMinutes * 60 seconds, so the time left is the balance plus the rest of that paid time.
+  if (callDoc.status === 'connected' && callDoc.connectedAt) {
+    const billable = callBilling.billableSecondsAt(callDoc, Date.now());
+    const seconds = Math.max(
       0,
-      (Date.now() - new Date(callDoc.connectedAt).getTime()) / 1000,
+      Math.round(payload.remainingMinutes * 60 + 60 * (Number(callDoc.billedMinutes) || 0) - billable),
     );
-    const unbilled = Math.max(
-      0,
-      Math.ceil(elapsedSec / 60) - (Number(callDoc.billedMinutes) || 0),
-    );
-    payload.remainingMinutes = Math.max(0, payload.remainingMinutes - unbilled);
+    payload.remainingSeconds = seconds;
+    payload.remainingMinutes = Math.floor(seconds / 60);
+  } else {
+    payload.remainingSeconds = payload.remainingMinutes * 60;
   }
   return payload;
 }
@@ -916,11 +918,8 @@ async function createRingingCall(
     throw err;
   }
 
-  const {getConnectedReceiverIds} = require('../realtime/io');
-  const connectedIds = getConnectedReceiverIds();
-  const socketOnline =
-    !(connectedIds instanceof Set) || connectedIds.has(rid);
-  const targetOnline = Boolean(receiver.isOnline) && socketOnline;
+  // The receiver's switch decides availability; an app in the background does not count as offline.
+  const targetOnline = Boolean(receiver.isOnline);
 
   const receiverBusy = await Call.findOne({
     receiverId: rid,
@@ -1784,6 +1783,20 @@ async function sendGift(auth, callId, body = {}) {
   if (!receiver) {
     const err = new Error('Receiver not found.');
     err.statusCode = 404;
+    throw err;
+  }
+
+  // A caller still in the free talk window must recharge before their first gift.
+  const giftCaller = await Caller.findOne({id: auth.userId})
+    .select('welcomeTalkMinutes lifetimeRechargedCoins')
+    .lean();
+  if (
+    (Number(giftCaller?.welcomeTalkMinutes) || 0) > 0 &&
+    !(Number(giftCaller?.lifetimeRechargedCoins) > 0)
+  ) {
+    const err = new Error(FIRST_GIFT_RECHARGE_MESSAGE);
+    err.statusCode = 402;
+    err.code = 'first_gift_recharge_required';
     throw err;
   }
 

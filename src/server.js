@@ -113,7 +113,11 @@ async function start() {
   // 0.0.0.0 = accept connections from every LAN device (phones, tablets, etc.)
   const host = config.host || '0.0.0.0';
   server.listen(config.port, host, () => {
-    require('./services/receiverPresenceSweep.service').start();
+    // Auto-offline for receivers is off by default: a receiver stays online until she turns
+    // the switch off herself. Set RECEIVER_AUTO_OFFLINE=true to bring back the stale-connection sweep.
+    if (String(process.env.RECEIVER_AUTO_OFFLINE || '').toLowerCase() === 'true') {
+      require('./services/receiverPresenceSweep.service').start();
+    }
     const lan = listLanIpv4();
     console.log('');
     console.log('Callkaro backend running (MongoDB)');

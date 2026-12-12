@@ -140,6 +140,15 @@ const config = {
   voiceGenderServiceUrl: (
     process.env.VOICE_GENDER_SERVICE_URL || 'http://127.0.0.1:8001/classify'
   ).trim(),
+  /**
+   * 'huggingface' = our dedicated Hugging Face Inference Endpoint running the age/gender model
+   *   (needs HF_VOICE_GENDER_ENDPOINT_URL over https and HF_API_TOKEN; nothing is installed here).
+   * 'local' = the voice-service process at VOICE_GENDER_SERVICE_URL (development only).
+   * Unknown values are a configuration error, never a silent fallback.
+   */
+  voiceGenderProvider: (process.env.VOICE_GENDER_PROVIDER || 'local').trim().toLowerCase(),
+  hfVoiceGenderEndpointUrl: (process.env.HF_VOICE_GENDER_ENDPOINT_URL || '').trim(),
+  hfApiToken: (process.env.HF_API_TOKEN || '').trim(),
   /** Minimum confidence for a female/male decision (female is the model's weaker side). */
   voiceGenderMinConfidence: Number(process.env.VOICE_GENDER_FEMALE_MIN_CONFIDENCE || 0.7),
   voiceGenderTimeoutMs: Number(process.env.VOICE_GENDER_TIMEOUT_MS || 120000),

@@ -1,8 +1,12 @@
 """
 Local voice gender classifier for CallKaro receiver onboarding.
 
-Runs a free, open-source Hugging Face model on this machine (CPU). No external API,
+Runs an open-source Hugging Face model on this machine (CPU). No external API,
 no token, no per-request cost. The Node backend calls POST /classify.
+
+Default model: audeering/wav2vec2-large-robust-24-ft-age-gender (age + gender head,
+labels female / male / child). Set VOICE_GENDER_MODEL_ID to another audio-classification
+model to use the standard transformers loader instead.
 
 Start:  uvicorn app:app --host 127.0.0.1 --port 8001
 """
@@ -13,21 +17,75 @@ import wave
 
 import numpy as np
 import torch
+import torch.nn as nn
 from fastapi import FastAPI, HTTPException, Request
-from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
+from transformers import (
+    AutoFeatureExtractor,
+    AutoModelForAudioClassification,
+    Wav2Vec2FeatureExtractor,
+)
+from transformers.models.wav2vec2.modeling_wav2vec2 import (
+    Wav2Vec2Model,
+    Wav2Vec2PreTrainedModel,
+)
 
 MODEL_ID = os.getenv(
     "VOICE_GENDER_MODEL_ID",
-    "alefiury/wav2vec2-large-xlsr-53-gender-recognition-librispeech",
+    "audeering/wav2vec2-large-robust-24-ft-age-gender",
 )
 SAMPLE_RATE = 16000
 MAX_SECONDS = 120
+AGE_GENDER_MODEL = "age-gender" in MODEL_ID  # audeering age/gender architecture
+
+
+class ModelHead(nn.Module):
+    """Classification head (same as the model card)."""
+
+    def __init__(self, config, num_labels):
+        super().__init__()
+        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.dropout = nn.Dropout(config.final_dropout)
+        self.out_proj = nn.Linear(config.hidden_size, num_labels)
+
+    def forward(self, features, **kwargs):
+        x = self.dropout(features)
+        x = self.dense(x)
+        x = torch.tanh(x)
+        x = self.dropout(x)
+        return self.out_proj(x)
+
+
+class AgeGenderModel(Wav2Vec2PreTrainedModel):
+    """Age regression + gender (female, male, child) head, as in the model card."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.config = config
+        self.wav2vec2 = Wav2Vec2Model(config)
+        self.age = ModelHead(config, 1)
+        self.gender = ModelHead(config, 3)
+        # post_init() is the transformers 4.x and 5.x way to finish init; init_weights() fails on 5.x.
+        self.post_init()
+
+    def forward(self, input_values):
+        outputs = self.wav2vec2(input_values)
+        hidden_states = torch.mean(outputs[0], dim=1)
+        logits_age = self.age(hidden_states)
+        logits_gender = torch.softmax(self.gender(hidden_states), dim=1)
+        return hidden_states, logits_age, logits_gender
+
 
 app = FastAPI(title="CallKaro voice gender service")
 
 # Load once at startup; the first load downloads the model weights (cached afterwards).
-extractor = AutoFeatureExtractor.from_pretrained(MODEL_ID)
-model = AutoModelForAudioClassification.from_pretrained(MODEL_ID)
+if AGE_GENDER_MODEL:
+    extractor = Wav2Vec2FeatureExtractor.from_pretrained(MODEL_ID)
+    model = AgeGenderModel.from_pretrained(MODEL_ID)
+    LABELS = ["female", "male", "child"]  # config.json id2label, in output order
+else:
+    extractor = AutoFeatureExtractor.from_pretrained(MODEL_ID)
+    model = AutoModelForAudioClassification.from_pretrained(MODEL_ID)
+    LABELS = None
 model.eval()
 torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
 
@@ -53,7 +111,8 @@ def read_wav_mono_16k(data: bytes) -> np.ndarray:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "model": MODEL_ID, "labels": model.config.id2label}
+    labels = LABELS or model.config.id2label
+    return {"ok": True, "model": MODEL_ID, "labels": labels}
 
 
 @app.post("/classify")
@@ -71,11 +130,15 @@ async def classify(request: Request):
 
     inputs = extractor(samples, sampling_rate=SAMPLE_RATE, return_tensors="pt")
     with torch.no_grad():
-        logits = model(**inputs).logits[0]
-    probabilities = torch.softmax(logits, dim=-1).tolist()
+        if AGE_GENDER_MODEL:
+            _, _, gender = model(inputs.input_values)
+            probabilities = gender[0].tolist()
+        else:
+            logits = model(**inputs).logits[0]
+            probabilities = torch.softmax(logits, dim=-1).tolist()
 
-    id2label = model.config.id2label
+    labels = LABELS or [model.config.id2label[i] for i in range(len(probabilities))]
     return [
-        {"label": str(id2label[index]), "score": float(score)}
-        for index, score in enumerate(probabilities)
+        {"label": str(label), "score": float(score)}
+        for label, score in zip(labels, probabilities)
     ]

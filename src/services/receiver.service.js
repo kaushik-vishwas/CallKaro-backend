@@ -412,7 +412,10 @@ async function verifyOnboardingAudio(token, audioBuffer) {
 
   const voice = require('./audioVerification.service');
   if (!voice.isConfigured()) {
-    console.error('[audio-verify] VOICE_GENDER_SERVICE_URL is not set.');
+    console.error(
+      `[audio-verify] voice provider "${config.voiceGenderProvider}" is not configured ` +
+        '(huggingface needs HF_VOICE_GENDER_ENDPOINT_URL (https) and HF_API_TOKEN; local needs VOICE_GENDER_SERVICE_URL).',
+    );
     return {
       ok: false,
       message: 'Voice verification is not set up on the server yet. Please try again later.',
@@ -748,6 +751,12 @@ async function login(email, password) {
   }
   if (receiver.deletedAt) {
     return {ok: false, message: 'This account has been deleted.'};
+  }
+  if (receiver.status === 'inactive') {
+    return {ok: false, message: 'Your account has been suspended. Contact support.'};
+  }
+  if (receiver.status === 'rejected' && receiver.blockedAt) {
+    return {ok: false, message: 'Your account has been blocked. Contact support.'};
   }
 
   return {ok: true, receiver};

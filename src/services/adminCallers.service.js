@@ -518,6 +518,28 @@ async function updateCallerStatus(id, action, reasonText = '') {
   }
 
   if (key !== 'warn') await caller.save();
+  if (key === 'block' || key === 'suspend' || key === 'delete') {
+    // Tell the caller app now, with the reason, so it signs out to the login page.
+    const message =
+      key === 'delete'
+        ? 'This account has been deleted.'
+        : key === 'block'
+          ? 'Your account has been blocked. Contact support.'
+          : 'Your account has been suspended. Contact support.';
+    const callerId = caller.id;
+    try {
+      require('../realtime/io').getIo()?.in(`caller:${callerId}`).emit('account:ended', {message});
+    } catch (err) {
+      console.error('[admin.caller.ended]', err.message || err);
+    }
+    setTimeout(() => {
+      try {
+        require('../realtime/io').getIo()?.in(`caller:${callerId}`).disconnectSockets(true);
+      } catch (err) {
+        console.error('[admin.caller.disconnect]', err.message || err);
+      }
+    }, 3000).unref();
+  }
   if (key === 'delete') return getCallerDetail(caller.id);
 
   try {

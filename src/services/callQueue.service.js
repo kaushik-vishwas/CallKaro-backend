@@ -298,10 +298,6 @@ async function isReceiverAvailable(receiverId) {
   if (!receiver || receiver.status !== 'active' || receiver.isOnline !== true) {
     return false;
   }
-  const {isReceiverConnected} = require('../realtime/io');
-  if (!isReceiverConnected(rid)) {
-    return false;
-  }
   if (await isReceiverBusy(rid)) {
     return false;
   }

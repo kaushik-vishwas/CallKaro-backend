@@ -102,6 +102,7 @@ async function listWalletTransactions(userId, {limit = 50} = {}) {
     });
   }
 
+  // One entry per call: call minutes and the call's gifts are added together.
   for (const call of calls || []) {
     const name = (call.receiverSnapshot && call.receiverSnapshot.name) || 'Receiver';
     const mins =
@@ -110,35 +111,25 @@ async function listWalletTransactions(userId, {limit = 50} = {}) {
       0;
     const when = call.endedAt || call.updatedAt || call.createdAt;
     const charged = Number(call.coinsCharged) || 0;
+    const gifts = (call.gifts || []).filter(g => (Number(g.coins) || 0) > 0);
+    const giftCoins = gifts.reduce((sum, g) => sum + (Number(g.coins) || 0), 0);
+    const total = charged + giftCoins;
+    if (total <= 0) continue;
 
-    if (charged > 0) {
-      items.push({
-        id: `call:${call.id}`,
-        type: 'call',
-        title: `Call with ${name}`,
-        subtitle: mins > 0 ? `${mins} min` : 'Video call',
-        coinsDelta: -charged,
-        amountInr: null,
-        direction: 'debit',
-        createdAt: toIso(when),
-      });
-    }
-
-    for (const gift of call.gifts || []) {
-      const giftCoins = Number(gift.coins) || 0;
-      if (giftCoins <= 0) continue;
-      const giftId = gift.id || gift.giftId || `${giftCoins}`;
-      items.push({
-        id: `gift:${call.id}:${giftId}`,
-        type: 'gift',
-        title: `Gift to ${name}`,
-        subtitle: gift.name || 'Gift',
-        coinsDelta: -giftCoins,
-        amountInr: null,
-        direction: 'debit',
-        createdAt: toIso(gift.sentAt || when),
-      });
-    }
+    const giftCount = gifts.reduce((sum, g) => sum + (Number(g.quantity) || 1), 0);
+    const parts = [];
+    if (charged > 0) parts.push(mins > 0 ? `${mins} min` : 'Video call');
+    if (giftCount > 0) parts.push(`${giftCount} gift${giftCount > 1 ? 's' : ''}`);
+    items.push({
+      id: `call:${call.id}`,
+      type: 'call',
+      title: `Call with ${name}`,
+      subtitle: parts.join(' · '),
+      coinsDelta: -total,
+      amountInr: null,
+      direction: 'debit',
+      createdAt: toIso(when),
+    });
   }
 
   for (const msg of messages || []) {

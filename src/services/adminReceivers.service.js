@@ -727,6 +727,25 @@ async function updateReceiverStatus(id, action, reasonText = '') {
     console.error('[admin.receiver.notify]', err.message || err);
   }
 
+  if (action === 'block' || action === 'suspend' || action === 'delete') {
+    // Tell the app now, with the reason, so it signs out to the login page without waiting for a request.
+    const receiverId = receiver.id;
+    const message = require('../utils/receiverAccess').receiverLockoutMessage(receiver);
+    try {
+      require('../realtime/io').getIo()?.in(`receiver:${receiverId}`).emit('account:ended', {message});
+    } catch (err) {
+      console.error('[admin.receiver.ended]', err.message || err);
+    }
+    // Then end live sessions. Delayed a little so the event is delivered first.
+    setTimeout(() => {
+      try {
+        require('../realtime/io').getIo()?.in(`receiver:${receiverId}`).disconnectSockets(true);
+      } catch (err) {
+        console.error('[admin.receiver.disconnect]', err.message || err);
+      }
+    }, 3000).unref();
+  }
+
   return getReceiverDetail(receiver.id);
 }
 

@@ -11,9 +11,19 @@ const {
 } = require('./io');
 
 /** False when this account has signed in on another device since this token was issued. */
+const {isReceiverLockedOut} = require('../utils/receiverAccess');
+
 async function sessionStillActive(auth) {
   const Model = auth.role === 'caller' ? require('../models/Caller') : require('../models/Receiver');
   const id = auth.role === 'caller' ? auth.userId : auth.receiverId;
+  if (auth.role === 'receiver') {
+    const receiver = await Model.findOne({id})
+      .select('activeSessionId deletedAt status blockedAt')
+      .lean();
+    if (isReceiverLockedOut(receiver)) return false;
+    if (!receiver.activeSessionId) return true;
+    return receiver.activeSessionId === auth.sid;
+  }
   const row = await Model.findOne({id}).select('activeSessionId').lean();
   if (!row || !row.activeSessionId) return true;
   return row.activeSessionId === auth.sid;

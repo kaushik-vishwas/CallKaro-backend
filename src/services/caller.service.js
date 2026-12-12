@@ -483,6 +483,9 @@ async function validateLogin(email, password) {
   if (!caller || !caller.isVerified) {
     return {ok: false, message: 'Invalid email or password.'};
   }
+  if (caller.deletedAt) {
+    return {ok: false, message: 'This account has been deleted.'};
+  }
   if (caller.isBlocked) {
     return {
       ok: false,
@@ -1111,12 +1114,9 @@ function derivePresence(receiver, {busyIds, connectedIds} = {}) {
   if (busyIds && busyIds.has(receiver.id)) {
     return 'busy';
   }
-  // Online only when switch is ON and receiver currently has a live socket
-  // (logged in / app open). Stale isOnline after logout must not show Online.
-  if (connectedIds instanceof Set) {
-    return connectedIds.has(receiver.id) ? 'online' : 'offline';
-  }
-  return 'offline';
+  // The receiver's own switch is the truth: online until she turns it off, even when
+  // the app is in the background. Logout turns the switch off (receiver.service).
+  return 'online';
 }
 
 function coinRatesForLevel(level) {
