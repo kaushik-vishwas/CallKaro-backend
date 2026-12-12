@@ -342,6 +342,7 @@ async function activateVip(userId, planId) {
         expiresAt: expiresAt.toISOString(),
         bonusCoins,
       },
+      pushKey: `vip:${userId}:${expiresAt.toISOString()}`,
     })
     .catch(() => undefined);
 
@@ -754,6 +755,7 @@ async function consumeWelcomeTalk(userId, minutesUsed = 1) {
           welcomeTalkMinutes: after,
         },
         dedupeMinutes: 10,
+        pushKey: `welcome-exhausted:${userId}`,
       })
       .catch(() => undefined);
   }
@@ -1062,6 +1064,7 @@ async function verifyRechargePayment(userId, payload) {
         coins: walletTotal(caller),
         level: getCallerLevelSnapshot(caller).level,
       },
+      pushKey: `order:${razorpayOrderId}`,
     })
     .catch(() => undefined);
 

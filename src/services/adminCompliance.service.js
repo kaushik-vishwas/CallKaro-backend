@@ -132,8 +132,7 @@ async function mapComplianceCase(report, extras = {}) {
   const timeline = (Array.isArray(report.timeline) ? report.timeline : []).map(
     item => ({
       id: item.id,
-      title: item.title,
-      actor: item.actor || 'System',
+      ...timelineWording(item),
       at: item.at ? new Date(item.at).toISOString() : null,
       atLabel: formatDateTimeLabel(item.at),
     }),
@@ -221,6 +220,23 @@ async function mapComplianceCase(report, extras = {}) {
   };
 }
 
+/**
+ * Older cases stored a wording that claimed an AI check. No AI runs here: the
+ * risk score is a fixed rule, so show the same manual-review wording instead.
+ */
+function timelineWording(item) {
+  const oldAi = /^AI analysis completed - Critical risk flagged \((\d+)\/100\)$/.exec(
+    String(item.title || ''),
+  );
+  if (oldAi) {
+    return {
+      title: `Flagged for manual review (risk ${oldAi[1]}/100)`,
+      actor: 'System',
+    };
+  }
+  return {title: item.title, actor: item.actor || 'System'};
+}
+
 async function priorViolationCount(reportedId, excludeId) {
   if (!reportedId) return 0;
   return UserReport.countDocuments({
@@ -268,8 +284,8 @@ async function createIdentityMismatchReport(call, feedback) {
       },
       {
         id: `TL-${crypto.randomBytes(3).toString('hex')}`,
-        title: `AI analysis completed - Critical risk flagged (${riskScore}/100)`,
-        actor: 'AI System',
+        title: `Flagged for manual review (risk ${riskScore}/100)`,
+        actor: 'System',
         at: new Date(),
       },
     ],
@@ -481,6 +497,16 @@ async function assignCase(id, agentId, note = '', adminId = '') {
     adminId ? 'Admin' : 'System',
   );
   await report.save();
+
+  // Bell notice for the agent. A failure here must not undo the assignment.
+  require('./agentNotifications.service')
+    .notifyCaseAssigned({
+      agentId: agent.id,
+      caseCode: report.caseCode || report.id,
+      reason: report.reason || '',
+      note: report.assignmentNote,
+    })
+    .catch(err => console.error('[compliance.assign.agentNotice]', err.message || err));
 
   const priorCount = await priorViolationCount(report.reportedId, report.id);
   return {

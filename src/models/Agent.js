@@ -27,6 +27,8 @@ const agentSchema = new mongoose.Schema(
     avatarUrl: {type: String, default: ''},
     passwordHash: {type: String, required: true},
     isActive: {type: Boolean, default: true},
+    /** Current login session. A new login here signs the older one out. */
+    activeSessionId: {type: String, default: null},
     /** Cumulative agent share of receiver INR earnings (20%). */
     earnings: {type: Number, default: 0},
   },

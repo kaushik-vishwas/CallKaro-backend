@@ -344,28 +344,41 @@ async function forceCloseCall(call, endReason) {
   clearLimitTimer(call.id);
   const now = new Date();
   const wasRinging = call.status === 'ringing';
-  if (wasRinging) {
-    call.status = 'missed';
-    call.endReason = endReason || 'missed';
-  } else {
-    if (call.connectedAt) {
-      call.durationSeconds = Math.max(
-        0,
-        Math.floor(
-          (now.getTime() - new Date(call.connectedAt).getTime()) / 1000,
-        ),
-      );
+  if (!wasRinging && call.connectedAt) {
+    // Connected call: settle under the billing lock, like every other end.
+    // The final partial minute is rounded up (4:02 -> 5 min) and the receiver
+    // credit follows the same billedMinutes. Pause time is not billed.
+    const settled = await withBillingLock(call.id, async locked => {
+      if (!ACTIVE_STATUSES.includes(locked.status)) {
+        return null;
+      }
+      await settleAndEndLocked(locked, {
+        endReason: endReason || 'stale',
+        endAtMs: now.getTime(),
+      });
+      return locked;
+    });
+    if (!settled || settled.busy || settled.missing) {
+      // Already ended, or a settlement holding the lock will end it.
+      return call;
     }
-    call.status = 'ended';
-    call.endReason = endReason || 'stale';
-  }
-  call.endedAt = now;
-  try {
-    await call.save();
-  } catch (err) {
-    // Fallback if an unexpected endReason fails schema validation.
-    call.endReason = wasRinging ? 'missed' : 'timeout';
-    await call.save();
+    call = settled;
+  } else {
+    if (wasRinging) {
+      call.status = 'missed';
+      call.endReason = endReason || 'missed';
+    } else {
+      call.status = 'ended';
+      call.endReason = endReason || 'stale';
+    }
+    call.endedAt = now;
+    try {
+      await call.save();
+    } catch (err) {
+      // Fallback if an unexpected endReason fails schema validation.
+      call.endReason = wasRinging ? 'missed' : 'timeout';
+      await call.save();
+    }
   }
   if (!wasRinging && call.endReason === 'stale') {
     // Accepted but media never connected, or heartbeats stopped mid-call.
@@ -399,6 +412,7 @@ async function forceCloseCall(call, endReason) {
         title: 'Call not answered',
         body: 'The receiver did not pick up. Try again in a little while.',
         data: {callId: call.id, receiverId: call.receiverId},
+        pushKey: `missed:${call.id}`,
       });
     } catch {
       /* optional */
@@ -722,17 +736,6 @@ async function syncReceiverCallEarnings(call) {
   call.receiverEarningsInr =
     Number(call.receiverEarningsInr || 0) + Number(credit.amountInr || 0);
 
-  if (credit.ok && Number(credit.amountInr) > 0) {
-    const notificationService = require('./notification.service');
-    notificationService
-      .notifyReceiverEarnings({
-        receiverId: call.receiverId,
-        amountInr: credit.amountInr,
-        source: 'video_call',
-        callId: call.id,
-      })
-      .catch(() => undefined);
-  }
 
   return {
     ok: true,
@@ -1092,6 +1095,12 @@ async function createRingingCall(
   emitToParticipants(call, 'call:incoming', {isCallback: Boolean(isCallback)});
   emitToParticipants(call, 'call:ringing', {isCallback: Boolean(isCallback)});
   scheduleRingTimeout(call.id);
+  // Fallback for a backgrounded or closed receiver app. Skipped for auto-callbacks, where the receiver is the caller.
+  if (!isCallback) {
+    require('./pushNotification.service')
+      .sendIncomingCallPush(call.id)
+      .catch(err => console.error('[push.incomingCall]', err.message || err));
+  }
   try {
     const chatService = require('./chat.service');
     chatService
@@ -1283,6 +1292,7 @@ async function acceptCall(auth, callId) {
       locked.endedAt = now;
       locked.endReason = 'insufficient_coins';
       await locked.save();
+      notifyCallerLowBalance(locked.callerId, locked.id);
       return {ok: false};
     }
     await persistCallerWalletChange(locked.callerId, before, caller);
@@ -1480,7 +1490,34 @@ async function settleAndEndLocked(call, {endReason, endAtMs}) {
 }
 
 /** Side effects after a call has ended (run outside the lock). */
+/** The caller's coins ran out during a call: in-app notice plus push. Never blocks billing. */
+function notifyCallerLowBalance(callerId, callId) {
+  require('./notification.service')
+    .createForCaller({
+      callerId,
+      type: 'out_of_coins',
+      title: 'Low wallet balance',
+      body: 'Your coins ran out during the call. Recharge to keep talking.',
+      data: {callId},
+      dedupeMinutes: 10,
+      pushKey: `low-balance:${callId}`,
+    })
+    .catch(() => undefined);
+}
+
 async function afterCallEnded(call) {
+  // Earnings are announced once per call, with the confirmed running total.
+  // Per-minute credits are not announced. Dedupe on callId keeps repeat calls from duplicating it.
+  if (call.receiverId && Number(call.receiverEarningsInr) > 0) {
+    require('./notification.service')
+      .notifyReceiverEarnings({
+        receiverId: call.receiverId,
+        amountInr: Number(call.receiverEarningsInr),
+        source: 'video_call',
+        callId: call.id,
+      })
+      .catch(() => undefined);
+  }
   if (call.endReason === 'failed') {
     // An app ended the call because media failed.
     require('./failureEvent.service').recordServerFailure('call', 'connection', {
@@ -1569,6 +1606,7 @@ async function tickLocked(call, {role = null, mediaOk = true, nowMs = Date.now()
     call.endReason = 'insufficient_coins';
     await syncReceiverCallEarnings(call);
     await call.save();
+    notifyCallerLowBalance(call.callerId, call.id);
     return {call, endedBy: 'insufficient_coins'};
   }
 

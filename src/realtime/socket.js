@@ -10,6 +10,15 @@ const {
   touchPresence,
 } = require('./io');
 
+/** False when this account has signed in on another device since this token was issued. */
+async function sessionStillActive(auth) {
+  const Model = auth.role === 'caller' ? require('../models/Caller') : require('../models/Receiver');
+  const id = auth.role === 'caller' ? auth.userId : auth.receiverId;
+  const row = await Model.findOne({id}).select('activeSessionId').lean();
+  if (!row || !row.activeSessionId) return true;
+  return row.activeSessionId === auth.sid;
+}
+
 function parseAuth(socket) {
   const token =
     socket.handshake.auth?.token ||
@@ -24,10 +33,10 @@ function parseAuth(socket) {
   const role = payload.role || 'caller';
 
   if (role === 'receiver') {
-    return {role: 'receiver', receiverId: payload.sub, email: payload.email};
+    return {role: 'receiver', receiverId: payload.sub, email: payload.email, sid: payload.sid};
   }
   if (role === 'caller') {
-    return {role: 'caller', userId: payload.sub, email: payload.email};
+    return {role: 'caller', userId: payload.sub, email: payload.email, sid: payload.sid};
   }
   throw new Error('Caller or receiver access required');
 }
@@ -58,9 +67,12 @@ function attachChatSocket(httpServer, app) {
   app.set('io', io);
   setIo(io);
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
       socket.auth = parseAuth(socket);
+      if (!(await sessionStillActive(socket.auth))) {
+        return next(new Error('signed_in_elsewhere'));
+      }
       return next();
     } catch (error) {
       return next(new Error(error.message || 'Unauthorized'));
@@ -80,6 +92,11 @@ function attachChatSocket(httpServer, app) {
 
     /** Throttle peer rebroadcast so chat lists refresh even if a connect event was missed. */
     let lastPresenceBroadcastAt = 0;
+    // The caller app reports whether it is in the foreground. Push is skipped while it is.
+    socket.on('app:state', payload => {
+      socket.data.foreground = payload?.foreground === true;
+    });
+
     socket.on('presence:ping', () => {
       touchPresence(auth.role, userId);
       markConnected(auth.role, userId, socket.id);

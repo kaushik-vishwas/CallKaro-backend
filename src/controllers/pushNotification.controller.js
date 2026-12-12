@@ -41,7 +41,7 @@ async function getPreference(req, res) {
 
 async function setPreference(req, res) {
   try {
-    const data = await service.setCallerPreference(req.auth.userId, req.body?.enabled);
+    const data = await service.setCallerPreference(req.auth.userId, req.body || {});
     return ok(res, data, 'Preference saved');
   } catch (error) {
     console.error('[caller.pushPreference.set]', error);

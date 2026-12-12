@@ -41,6 +41,7 @@ async function runVipExpiryNotices(now = new Date()) {
       title: 'VIP ends soon',
       body: `Your ${planTitle(caller.vipPlan)} ends in less than 24 hours. Renew to keep your benefits.`,
       data: {plan: caller.vipPlan, expiresAt: caller.vipExpiresAt},
+      pushKey: `expiring:${new Date(caller.vipExpiresAt).toISOString()}`,
     });
     await Caller.updateOne(
       {id: caller.id},
@@ -62,6 +63,7 @@ async function runVipExpiryNotices(now = new Date()) {
       title: 'VIP expired',
       body: `Your ${planTitle(caller.vipPlan)} has ended. Renew to get your benefits back.`,
       data: {plan: caller.vipPlan, expiresAt: caller.vipExpiresAt},
+      pushKey: `expired:${new Date(caller.vipExpiresAt).toISOString()}`,
     });
     await Caller.updateOne(
       {id: caller.id},

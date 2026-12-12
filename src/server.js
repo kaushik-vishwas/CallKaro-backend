@@ -70,6 +70,13 @@ async function start() {
       console.error('[pushNotifications.tick]', err?.message || err),
     );
   }, 60_000).unref();
+  // Caller event pushes (followed online, chat, calls, wallet, VIP, offers). Short interval
+  // so chat grouping and the 2-minute online check stay responsive.
+  setInterval(() => {
+    pushNotifications.dispatchCallerEvents().catch(err =>
+      console.error('[callerEvents.dispatch]', err?.message || err),
+    );
+  }, 15_000).unref();
   // Carries out receiver account deletions after their 72-hour window.
   const receiverAccountDeletion = require('./services/receiverAccountDeletion.service');
   setInterval(() => {

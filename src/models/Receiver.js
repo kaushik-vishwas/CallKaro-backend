@@ -138,13 +138,21 @@ const receiverSchema = new mongoose.Schema(
       withdrawalUpdates: {type: Boolean, default: true},
       earningsUpdates: {type: Boolean, default: true},
       paymentNotifications: {type: Boolean, default: true},
+      chatMessages: {type: Boolean, default: true},
+      accountUpdates: {type: Boolean, default: true},
+      adminAnnouncements: {type: Boolean, default: true},
+      promotions: {type: Boolean, default: true},
     },
+    /** Last KYC / verification reminder push (throttled to one every few days). */
+    kycReminderAt: {type: Date, default: null},
     deletionRequestedAt: {type: Date, default: null},
     deletionReason: {type: String, default: ''},
     /** Requested deletion is carried out at this time (request + 72h). */
     deletionScheduledAt: {type: Date, default: null, index: true},
     /** Set when the scheduled deletion ran. Record is kept; shown as "deleted" to admins. */
     deletedAt: {type: Date, default: null, index: true},
+    /** Current login session. A new login here signs the older one out. */
+    activeSessionId: {type: String, default: null},
     submittedAt: {type: Date, default: null},
     activatedAt: {type: Date, default: null},
     rejectionReason: {type: String, default: ''},

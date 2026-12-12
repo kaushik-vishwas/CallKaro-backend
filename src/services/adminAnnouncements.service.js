@@ -87,8 +87,59 @@ async function sendAnnouncement({kind, title, body, adminId = ''}) {
     }
   }
 
+  // Receivers get the same message in their inbox, and a push when their preferences allow it.
+  const Receiver = require('../models/Receiver');
+  const pushService = require('./pushNotification.service');
+  const receiverRows = await Receiver.find({status: 'active', blockedAt: null, deletedAt: null})
+    .select('id')
+    .lean();
+  for (let i = 0; i < receiverRows.length; i += BATCH) {
+    const docs = await Notification.insertMany(
+      receiverRows.slice(i, i + BATCH).map(row => ({
+        callerId: null,
+        receiverId: row.id,
+        audience: 'receiver',
+        type: kind,
+        title: cleanTitle,
+        body: cleanBody,
+        data: {announcementId: record.id},
+      })),
+    );
+    if (io) {
+      for (const doc of docs) {
+        io.to(`receiver:${doc.receiverId}`).emit('notification:new', {
+          id: doc.id,
+          type: doc.type,
+          title: doc.title,
+          body: doc.body,
+          createdAt: doc.createdAt,
+        });
+      }
+    }
+    await pushService.queueReceiverBroadcast({
+      type: kind,
+      title: cleanTitle,
+      body: cleanBody,
+      pushKey: record.id,
+      data: {announcementId: record.id, kind},
+      items: docs.map(doc => ({receiverId: doc.receiverId, notificationId: doc.id})),
+    });
+  }
+
   record.recipients = recipients;
   await record.save();
+
+  // Offers also go out as a device push (weekly cap, quiet hours and active-call rules apply).
+  if (kind === 'offer') {
+    require('./pushNotification.service')
+      .broadcastPromotion({
+        title: cleanTitle,
+        body: cleanBody,
+        pushKey: record.id,
+        data: {announcementId: record.id, kind},
+      })
+      .catch(err => console.error('[push.offer.broadcast]', err.message || err));
+  }
   return publicAnnouncement(record);
 }
 

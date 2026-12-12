@@ -1,11 +1,6 @@
 const Notification = require('../models/Notification');
 const {getIo} = require('../realtime/io');
 
-/**
- * Receiver notification types that are also sent as a device push (Expo → FCM).
- * Other receiver notifications are in-app only until added here.
- */
-const RECEIVER_PUSH_TYPES = new Set(['new_follower']);
 
 function formatTime(date) {
   if (!date) {
@@ -45,6 +40,12 @@ function publicNotification(doc) {
   };
 }
 
+/**
+ * Creates a caller inbox notification and emits it live.
+ * Events in CALLER_EVENT_RULES also queue a device push, but only when a new
+ * inbox row is created (a deduped return sends nothing). Pass `skipPush` for
+ * in-app-only items and `pushKey` to make a push idempotent per real-world event.
+ */
 async function createForCaller({
   callerId,
   type,
@@ -52,6 +53,8 @@ async function createForCaller({
   body,
   data = {},
   dedupeMinutes = 0,
+  pushKey = null,
+  skipPush = false,
 }) {
   if (!callerId || !type || !title || !body) {
     return null;
@@ -91,55 +94,31 @@ async function createForCaller({
   if (io) {
     io.to(`caller:${callerId}`).emit('notification:new', payload);
   }
+  if (!skipPush) {
+    const pushService = require('./pushNotification.service');
+    if (pushService.isCallerEventType(type)) {
+      pushService
+        .enqueueCallerPush({
+          callerId,
+          type,
+          title,
+          body,
+          data,
+          notificationId: payload.id,
+          pushKey,
+        })
+        .catch(err => console.error('[push.caller.enqueue]', err.message || err));
+    }
+  }
   return payload;
 }
 
-async function shouldNotifyReceiver(receiverId, preferenceKey) {
-  if (!preferenceKey) {
-    return true;
-  }
-  try {
-    const Receiver = require('../models/Receiver');
-    const receiver = await Receiver.findOne({id: receiverId})
-      .select('notificationPreferences')
-      .lean();
-    const prefs = receiver?.notificationPreferences || {};
-    if (typeof prefs[preferenceKey] === 'boolean') {
-      return prefs[preferenceKey];
-    }
-  } catch {
-    // default allow
-  }
-  return true;
-}
-
-function preferenceKeyForType(type) {
-  switch (type) {
-    case 'withdraw_submitted':
-    case 'withdraw_under_review':
-    case 'withdraw_success':
-    case 'withdraw_failed':
-      return 'withdrawalUpdates';
-    case 'earnings_credit':
-    case 'gift_received':
-    case 'level_up':
-    case 'milestone_reached':
-      return 'earningsUpdates';
-    case 'payment_received':
-      return 'paymentNotifications';
-    case 'missed_call':
-      return 'incomingCallAlerts';
-    case 'new_message':
-    case 'admin_blocked':
-    case 'admin_suspended':
-    case 'admin_warned':
-    case 'admin_activated':
-      return null; // always notify
-    default:
-      return null;
-  }
-}
-
+/**
+ * Creates a receiver inbox notification and emits it live. Receiver preferences only
+ * gate the device push (queued by pushNotification.service), so the inbox always
+ * keeps the record. `pushKey` makes the push idempotent per real-world event.
+ * Pass `skipPush` when the caller sends the push itself.
+ */
 async function createForReceiver({
   receiverId,
   type,
@@ -147,14 +126,10 @@ async function createForReceiver({
   body,
   data = {},
   dedupeMinutes = 0,
+  pushKey = null,
+  skipPush = false,
 }) {
   if (!receiverId || !type || !title || !body) {
-    return null;
-  }
-
-  const prefKey = preferenceKeyForType(type);
-  const allowed = await shouldNotifyReceiver(receiverId, prefKey);
-  if (!allowed) {
     return null;
   }
 
@@ -201,10 +176,21 @@ async function createForReceiver({
   if (io) {
     io.to(`receiver:${receiverId}`).emit('notification:new', payload);
   }
-  if (RECEIVER_PUSH_TYPES.has(type)) {
-    require('./pushNotification.service')
-      .sendReceiverPush(receiverId, {title, body, data: {type, ...data}})
-      .catch(err => console.error('[push.receiver]', err.message || err));
+  if (!skipPush) {
+    const pushService = require('./pushNotification.service');
+    if (pushService.isReceiverEventType(type)) {
+      pushService
+        .enqueueReceiverPush({
+          receiverId,
+          type,
+          title,
+          body,
+          data,
+          notificationId: payload.id,
+          pushKey,
+        })
+        .catch(err => console.error('[push.receiver.enqueue]', err.message || err));
+    }
   }
   return payload;
 }
@@ -273,8 +259,13 @@ async function markAllRead(ownerId, audience) {
   return listForCaller(ownerId);
 }
 
+/**
+ * Followers of a receiver who just came online. Nothing is sent now: the event is
+ * queued to fire 2 minutes later, and only if the receiver is still online then.
+ * The in-app notification and the push are created together at that point.
+ */
 async function notifyFollowersReceiverOnline(receiver) {
-  if (!receiver?.id || !receiver.isOnline) {
+  if (!receiver?.id || !receiver.isOnline || !receiver.onlineStartedAt) {
     return;
   }
   const Follow = require('../models/Follow');
@@ -297,22 +288,13 @@ async function notifyFollowersReceiverOnline(receiver) {
   } catch {
     /* keep real fallback */
   }
-  await Promise.all(
-    follows.map(row =>
-      createForCaller({
-        callerId: row.callerId,
-        type: 'receiver_online',
-        title: `${name} is online now`,
-        body: 'Start a video call before she gets busy.',
-        data: {
-          receiverId: receiver.id,
-          receiverName: name,
-          avatarUrl,
-        },
-        dedupeMinutes: 30,
-      }),
-    ),
-  );
+  await require('./pushNotification.service').enqueueReceiverOnlinePushes({
+    receiverId: receiver.id,
+    sessionStartedAt: receiver.onlineStartedAt,
+    callerIds: follows.map(row => row.callerId),
+    receiverName: name,
+    avatarUrl,
+  });
 }
 
 function formatInr(amount) {
@@ -350,7 +332,8 @@ async function notifyReceiverEarnings({
       callId,
       conversationId,
     },
-    dedupeMinutes: isChat ? 5 : 0,
+    // Call credits are notified once per call (dedupe on callId + amount), not per minute.
+    dedupeMinutes: isChat ? 5 : 1440,
   });
 }
 
@@ -408,6 +391,7 @@ async function notifyReceiverMissedCall({
     body: `${name} tried to reach you. Go online to take the next one.`,
     data: {callId, callerId, callerName: name},
     dedupeMinutes: 2,
+    pushKey: `missed:${callId}`,
   });
 }
 
@@ -445,6 +429,13 @@ async function notifyReceiverAdminAction({
       type: 'admin_activated',
       title: 'Account reactivated',
       body: 'Your account is active again. You can go online and accept calls.',
+    },
+    reject: {
+      type: 'admin_rejected',
+      title: 'Application rejected',
+      body:
+        reason ||
+        'Your application was not approved. Contact support for details.',
     },
   };
   const copy = map[action];
@@ -497,13 +488,24 @@ async function notifyCallerAdminAction({callerId, action, reason = ''}) {
   if (!copy) {
     return null;
   }
-  return createForCaller({
+  const payload = await createForCaller({
     callerId,
     type: copy.type,
     title: copy.title,
     body: copy.body,
     data: {action, reason},
   });
+  // Device push too, so the notice reaches a closed app. Never blocks the admin action.
+  if (payload && ['block', 'suspend', 'warn'].includes(action)) {
+    require('./pushNotification.service')
+      .sendCallerPush(callerId, {
+        title: copy.title,
+        body: copy.body,
+        data: {type: copy.type, action, notificationId: payload.id},
+      })
+      .catch(err => console.error('[push.caller.adminNotice]', err.message || err));
+  }
+  return payload;
 }
 
 async function notifyReceiverLevelUp({receiverId, level}) {

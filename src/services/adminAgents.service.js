@@ -8,6 +8,7 @@ const {agentShareRate} = require('./callSplit.service');
 const {grossByReceiver, grossSum} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
 const {receiverListMetrics, formatTalkTime} = require('./adminReceivers.service');
+const storageService = require('./storage.service');
 
 function formatDateLabel(date) {
   if (!date) return '';
@@ -159,6 +160,13 @@ function emptyMetrics() {
   };
 }
 
+/** Signs the stored avatar so the admin panel can load it (the agent app does the same). */
+async function withAvatarAccess(item) {
+  if (!item || !item.avatarUrl) return item;
+  const url = await storageService.toAccessUrl(item.avatarUrl);
+  return {...item, avatarUrl: url || item.avatarUrl};
+}
+
 function toListItem(agent, metrics, rank) {
   const m = metrics || emptyMetrics();
   return {
@@ -270,7 +278,9 @@ async function listAgents({
   const pageNum = Math.max(1, Number(page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 10));
   const start = (pageNum - 1) * pageSize;
-  const pageItems = filtered.slice(start, start + pageSize);
+  const pageItems = await Promise.all(
+    filtered.slice(start, start + pageSize).map(withAvatarAccess),
+  );
 
   return {
     agents: pageItems,
@@ -412,7 +422,7 @@ async function createAgent({
     isActive: true,
   });
 
-  const item = toListItem(agent, emptyMetrics(), 0);
+  const item = await withAvatarAccess(toListItem(agent, emptyMetrics(), 0));
   return {
     ok: true,
     agent: item,
@@ -455,7 +465,7 @@ async function getAgentDetail(id) {
       : grossLast30 > 0 ? 100 : 0;
 
   const receiverGross = await grossByReceiver({receiverIds: receivers.map(r => r.id)});
-  const listItem = toListItem(agent, metrics, rank);
+  const listItem = await withAvatarAccess(toListItem(agent, metrics, rank));
 
   // Commission figures are real: agent share (40%) of the receivers' earnings
   // ledger, grouped by IST month. Pending / available come from each

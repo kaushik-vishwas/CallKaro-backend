@@ -34,6 +34,11 @@ const NOTIFICATION_TYPES = [
   'admin_activated',
   'level_up',
   'milestone_reached',
+  'chat_request',
+  'missed_chat_request',
+  'withdraw_approved',
+  'admin_rejected',
+  'kyc_pending',
 ];
 
 const notificationSchema = new mongoose.Schema(

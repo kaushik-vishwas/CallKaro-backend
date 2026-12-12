@@ -513,6 +513,7 @@ async function verifyOfferPayment(callerId, order, payload, verifySignature, now
       title: 'Recharge successful',
       body: `${coins.toLocaleString('en-IN')} coins added to your wallet.`,
       data: {orderId: order.id, coinsAdded: coins, coins: walletCoins},
+      pushKey: `order:${order.id}`,
     })
     .catch(() => undefined);
 

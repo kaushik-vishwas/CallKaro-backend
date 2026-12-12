@@ -792,6 +792,10 @@ function defaultNotificationPreferences() {
     withdrawalUpdates: true,
     earningsUpdates: true,
     paymentNotifications: true,
+    chatMessages: true,
+    accountUpdates: true,
+    adminAnnouncements: true,
+    promotions: true,
   };
 }
 
@@ -819,6 +823,16 @@ function publicNotificationPreferences(receiver) {
       typeof prefs.paymentNotifications === 'boolean'
         ? prefs.paymentNotifications
         : defaults.paymentNotifications,
+    chatMessages:
+      typeof prefs.chatMessages === 'boolean' ? prefs.chatMessages : defaults.chatMessages,
+    accountUpdates:
+      typeof prefs.accountUpdates === 'boolean' ? prefs.accountUpdates : defaults.accountUpdates,
+    adminAnnouncements:
+      typeof prefs.adminAnnouncements === 'boolean'
+        ? prefs.adminAnnouncements
+        : defaults.adminAnnouncements,
+    promotions:
+      typeof prefs.promotions === 'boolean' ? prefs.promotions : defaults.promotions,
   };
 }
 

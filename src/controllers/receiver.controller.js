@@ -1,5 +1,5 @@
 const {ok, fail} = require('../utils/response');
-const {signToken} = require('../middleware/auth');
+const {issueSessionToken} = require('../middleware/auth');
 const receiverService = require('../services/receiver.service');
 
 function isValidEmail(email) {
@@ -105,7 +105,7 @@ async function login(req, res) {
     if (!result.ok) {
       return fail(res, result.message, 401);
     }
-    const token = signToken(
+    const token = await issueSessionToken(
       {id: result.receiver.id, email: result.receiver.loginEmail},
       {role: 'receiver'},
     );

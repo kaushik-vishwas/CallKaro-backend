@@ -310,6 +310,7 @@ async function updateWithdrawalStatus(id, action, payload = {}) {
   const key = String(action || '').toLowerCase();
   const reason = String(payload.reason || '').trim();
   const utr = String(payload.utr || '').trim();
+  let event = null; // set once the status change is decided; notified after save
 
   if (key === 'approve') {
     if (!['pending_review', 'otp_pending'].includes(withdrawal.status)) {
@@ -320,6 +321,7 @@ async function updateWithdrawalStatus(id, action, payload = {}) {
     }
     withdrawal.status = 'approved';
     withdrawal.failureReason = '';
+    event = {kind: 'approved'};
   } else if (key === 'reject') {
     if (
       !['pending_review', 'approved', 'otp_pending'].includes(withdrawal.status)
@@ -334,6 +336,7 @@ async function updateWithdrawalStatus(id, action, payload = {}) {
     );
     withdrawal.status = 'failed';
     withdrawal.failureReason = reason || 'Rejected by admin';
+    event = {kind: 'rejected', refunded: wasHoldingFunds};
 
     if (wasHoldingFunds) {
       const receiver = await Receiver.findOne({id: withdrawal.receiverId});
@@ -358,30 +361,60 @@ async function updateWithdrawalStatus(id, action, payload = {}) {
       `CK${Date.now().toString().slice(-10)}${Math.floor(Math.random() * 90 + 10)}`;
     withdrawal.paidAt = new Date();
     withdrawal.failureReason = '';
-
-    try {
-      const notificationService = require('./notification.service');
-      await notificationService.createForReceiver({
-        receiverId: withdrawal.receiverId,
-        type: 'withdraw_success',
-        title: 'Withdrawal successful',
-        body: `₹${Number(withdrawal.netInr || 0).toLocaleString('en-IN')} was transferred to ${withdrawal.bankSnapshot?.bankName || 'your bank'} ${withdrawal.bankSnapshot?.accountMasked || ''}.`,
-        data: {
-          amountInr: withdrawal.netInr,
-          requestedInr: withdrawal.amountInr,
-          withdrawalId: withdrawal.id,
-          utr: withdrawal.utr,
-        },
-      });
-    } catch {
-      /* optional */
-    }
+    event = {kind: 'paid'};
   } else {
     return {ok: false, message: 'Invalid action.'};
   }
 
   await withdrawal.save();
+  if (event) {
+    // Sent only after the new status is saved.
+    await notifyReceiverWithdrawal(withdrawal, event).catch(err =>
+      console.error('[withdrawal.notify]', err.message || err),
+    );
+  }
   return getWithdrawalDetail(withdrawal.id);
+}
+
+/** Receiver push and inbox for an approved, rejected or paid withdrawal. Each event is keyed once. */
+async function notifyReceiverWithdrawal(withdrawal, event) {
+  const notificationService = require('./notification.service');
+  const amount = Number(withdrawal.amountInr || 0).toLocaleString('en-IN');
+  const base = {
+    receiverId: withdrawal.receiverId,
+    data: {amountInr: withdrawal.amountInr, withdrawalId: withdrawal.id},
+    pushKey: `${withdrawal.id}:${event.kind}`,
+  };
+  if (event.kind === 'approved') {
+    return notificationService.createForReceiver({
+      ...base,
+      type: 'withdraw_approved',
+      title: 'Withdrawal approved',
+      body: `Your withdrawal of ₹${amount} was approved and is being paid out.`,
+    });
+  }
+  if (event.kind === 'rejected') {
+    const reason = withdrawal.failureReason || '';
+    return notificationService.createForReceiver({
+      ...base,
+      type: 'withdraw_failed',
+      title: 'Withdrawal rejected',
+      body: `Your withdrawal of ₹${amount} was rejected${reason ? `: ${reason}` : '.'}${event.refunded ? ' The amount was returned to your wallet.' : ''}`,
+      data: {...base.data, reason},
+    });
+  }
+  return notificationService.createForReceiver({
+    ...base,
+    type: 'withdraw_success',
+    title: 'Withdrawal successful',
+    body: `₹${Number(withdrawal.netInr || 0).toLocaleString('en-IN')} was transferred to ${withdrawal.bankSnapshot?.bankName || 'your bank'} ${withdrawal.bankSnapshot?.accountMasked || ''}.`,
+    data: {
+      amountInr: withdrawal.netInr,
+      requestedInr: withdrawal.amountInr,
+      withdrawalId: withdrawal.id,
+      utr: withdrawal.utr,
+    },
+  });
 }
 
 module.exports = {

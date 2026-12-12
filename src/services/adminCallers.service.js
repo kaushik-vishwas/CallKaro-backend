@@ -75,6 +75,7 @@ function isVipActive(caller, now = new Date()) {
 }
 
 function callerStatus(caller) {
+  if (caller.deletedAt) return 'deleted';
   if (caller.isBlocked) return 'blocked';
   if (caller.isSuspended) return 'suspended';
   return 'active';
@@ -502,6 +503,10 @@ async function updateCallerStatus(id, action, reasonText = '') {
     caller.isBlocked = false;
     caller.isSuspended = false;
     caller.moderationReason = '';
+  } else if (key === 'delete') {
+    // Soft delete: keep the record, mark it deleted, stop access.
+    if (!caller.deletedAt) caller.deletedAt = new Date();
+    caller.isSuspended = false;
   } else if (key === 'warn') {
     // Soft warning — no status change; message goes to the Caller app.
     if (!note) return {ok: false, message: 'Warning message is required.'};
@@ -513,6 +518,7 @@ async function updateCallerStatus(id, action, reasonText = '') {
   }
 
   if (key !== 'warn') await caller.save();
+  if (key === 'delete') return getCallerDetail(caller.id);
 
   try {
     await require('./notification.service').notifyCallerAdminAction({

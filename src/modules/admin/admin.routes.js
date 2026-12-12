@@ -90,6 +90,27 @@ router.get(
   adminDashboardController.getAdminEarnings,
 );
 
+router.get(
+  '/notifications',
+  adminAuthRequired,
+  require('../../controllers/adminNotifications.controller').listNotifications,
+);
+router.get(
+  '/notifications/unread-count',
+  adminAuthRequired,
+  require('../../controllers/adminNotifications.controller').unreadCount,
+);
+router.post(
+  '/notifications/read-all',
+  adminAuthRequired,
+  require('../../controllers/adminNotifications.controller').markAllRead,
+);
+router.post(
+  '/notifications/:id/read',
+  adminAuthRequired,
+  require('../../controllers/adminNotifications.controller').markRead,
+);
+
 router.get('/agents/stats', adminAuthRequired, adminAgentsController.agentStats);
 router.get('/agents', adminAuthRequired, adminAgentsController.listAgents);
 router.post('/agents', adminAuthRequired, adminAgentsController.createAgent);

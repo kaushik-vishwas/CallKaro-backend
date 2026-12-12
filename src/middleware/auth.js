@@ -1,17 +1,54 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const {config} = require('../config');
 const {fail} = require('../utils/response');
 
-function signToken(user, {role = 'caller'} = {}) {
+function signToken(user, {role = 'caller', sid = null} = {}) {
   return jwt.sign(
     {
       sub: user.id,
       email: user.email,
       role,
+      ...(sid ? {sid} : {}),
     },
     config.jwtSecret,
     {expiresIn: config.jwtExpiresIn},
   );
+}
+
+const SIGNED_OUT_ELSEWHERE =
+  'You were signed out because this account signed in on another device.';
+
+const SESSION_MODELS = {
+  caller: () => require('../models/Caller'),
+  receiver: () => require('../models/Receiver'),
+  agent: () => require('../models/Agent'),
+};
+
+/**
+ * Starts the account's session and returns its token. Only one session is
+ * allowed per account: the new login replaces the old token and closes the old
+ * device's realtime connection, so that app signs out.
+ * singleSession: false (shared quick-login accounts) skips this.
+ */
+async function issueSessionToken(user, {role = 'caller', singleSession = true} = {}) {
+  if (!singleSession) {
+    return signToken(user, {role});
+  }
+  const sid = crypto.randomUUID();
+  const Model = SESSION_MODELS[role]?.();
+  if (Model) {
+    await Model.updateOne({id: user.id}, {$set: {activeSessionId: sid}});
+  }
+  if (role === 'caller' || role === 'receiver') {
+    try {
+      const {getIo} = require('../realtime/io');
+      getIo()?.in(`${role}:${user.id}`).disconnectSockets(true);
+    } catch {
+      /* realtime is optional */
+    }
+  }
+  return signToken(user, {role, sid});
 }
 
 async function authRequired(req, res, next) {
@@ -41,10 +78,16 @@ async function authRequired(req, res, next) {
     try {
       const Caller = require('../models/Caller');
       const caller = await Caller.findOne({id: payload.sub})
-        .select('isBlocked isSuspended')
+        .select('isBlocked isSuspended deletedAt activeSessionId')
         .lean();
       if (!caller) {
         return fail(res, 'Account not found. Please log in again.', 401);
+      }
+      if (caller.deletedAt) {
+        return fail(res, 'This account has been deleted.', 401);
+      }
+      if (caller.activeSessionId && payload.sid !== caller.activeSessionId) {
+        return fail(res, SIGNED_OUT_ELSEWHERE, 401);
       }
       if (caller.isBlocked || caller.isSuspended) {
         return fail(res, 'Your account is no longer active. Contact support.', 401);
@@ -78,9 +121,12 @@ async function agentAuthRequired(req, res, next) {
   // 401 makes the agent panel clear its session and show the login screen.
   try {
     const Agent = require('../models/Agent');
-    const agent = await Agent.findOne({id: payload.sub}).select('isActive').lean();
+    const agent = await Agent.findOne({id: payload.sub}).select('isActive activeSessionId').lean();
     if (!agent || agent.isActive === false) {
       return fail(res, require('../utils/accountMessages').suspendedMessage(), 401);
+    }
+    if (agent.activeSessionId && payload.sid !== agent.activeSessionId) {
+      return fail(res, SIGNED_OUT_ELSEWHERE, 401);
     }
   } catch {
     return fail(res, 'Could not verify your account. Try again.', 500);
@@ -94,7 +140,7 @@ async function agentAuthRequired(req, res, next) {
   return next();
 }
 
-function receiverAuthRequired(req, res, next) {
+async function receiverAuthRequired(req, res, next) {
   const header = req.headers.authorization || '';
   const [scheme, token] = header.split(' ');
 
@@ -111,11 +157,28 @@ function receiverAuthRequired(req, res, next) {
       receiverId: payload.sub,
       email: payload.email,
       role: 'receiver',
+      sid: payload.sid,
     };
-    return next();
   } catch {
     return fail(res, 'Invalid or expired token.', 401);
   }
+
+  // Deleted receivers lose access on their next request, even with an old token.
+  try {
+    const Receiver = require('../models/Receiver');
+    const receiver = await Receiver.findOne({id: req.auth.receiverId})
+      .select('deletedAt activeSessionId')
+      .lean();
+    if (!receiver || receiver.deletedAt) {
+      return fail(res, 'This account has been deleted.', 401);
+    }
+    if (receiver.activeSessionId && req.auth.sid !== receiver.activeSessionId) {
+      return fail(res, SIGNED_OUT_ELSEWHERE, 401);
+    }
+  } catch {
+    return fail(res, 'Could not verify your account. Try again.', 500);
+  }
+  return next();
 }
 
 function adminAuthRequired(req, res, next) {
@@ -165,6 +228,7 @@ function verifyChallengeToken(token) {
 
 module.exports = {
   signToken,
+  issueSessionToken,
   authRequired,
   agentAuthRequired,
   receiverAuthRequired,

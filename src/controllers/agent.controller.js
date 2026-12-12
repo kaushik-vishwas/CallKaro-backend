@@ -1,5 +1,5 @@
 const {ok, fail} = require('../utils/response');
-const {signToken} = require('../middleware/auth');
+const {issueSessionToken} = require('../middleware/auth');
 const agentService = require('../services/agent.service');
 
 async function login(req, res) {
@@ -12,7 +12,7 @@ async function login(req, res) {
     if (!result.ok) {
       return fail(res, result.message, 401);
     }
-    const token = signToken(result.agent, {role: 'agent'});
+    const token = await issueSessionToken(result.agent, {role: 'agent'});
     return ok(
       res,
       {

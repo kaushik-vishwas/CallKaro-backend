@@ -597,12 +597,13 @@ async function broadcastMessage(io, result, {clientId = null} = {}) {
   if (viewerRole === 'receiver') {
     const notificationService = require('./notification.service');
     const senderName = forCaller?.name || 'Receiver';
+    const preview = String(payload.text || '').slice(0, 80) || 'Sent you a message';
     notificationService
       .createForCaller({
         callerId: conversationDoc.callerId,
         type: 'new_message',
-        title: `${senderName} sent you a message`,
-        body: 'Tap to continue your conversation.',
+        title: senderName,
+        body: preview,
         data: {
           conversationId: conversationDoc.id,
           receiverId: conversationDoc.receiverId,
@@ -620,11 +621,16 @@ async function broadcastMessage(io, result, {clientId = null} = {}) {
     const preview =
       String(payload.text || '').slice(0, 80) || 'New message';
     const senderName = forReceiver?.name || 'Caller';
+    // The first message of a conversation is a chat request; later ones are new messages.
+    const messageCount = await Message.countDocuments({
+      conversationId: conversationDoc.id,
+    });
+    const isRequest = messageCount <= 1;
     notificationService
       .createForReceiver({
         receiverId: conversationDoc.receiverId,
-        type: 'new_message',
-        title: `Message from ${senderName}`,
+        type: isRequest ? 'chat_request' : 'new_message',
+        title: isRequest ? `${senderName} wants to chat` : `Message from ${senderName}`,
         body: preview,
         data: {
           conversationId: conversationDoc.id,

@@ -437,6 +437,15 @@ async function createCampaign(body = {}) {
     extensionPolicy: 'extend',
     ...fields,
   });
+  // New active campaigns are announced to callers as a promotion push.
+  require('./pushNotification.service')
+    .broadcastPromotion({
+      title: `New offer: ${campaign.name}`,
+      body: `Recharge ₹${campaign.minRechargeInr}+ to join and earn ${campaign.dailyCoins} coins a day.`,
+      pushKey: `campaign:${campaign.id}`,
+      data: {campaignId: campaign.id},
+    })
+    .catch(err => console.error('[push.campaign.broadcast]', err.message || err));
   return toCampaignItem(campaign.toObject());
 }
 

@@ -169,12 +169,14 @@ async function report(req, res) {
     const copy = CALLER_CLIENT_COPY[type];
     const title = String(req.body?.title || copy.title);
     const body = String(req.body?.body || copy.body);
+    // Client-reported items are in-app only: device pushes come from backend events.
     const notification = await notificationService.createForCaller({
       callerId: ownerId,
       type,
       title,
       body,
       data: req.body?.data || {},
+      skipPush: true,
       dedupeMinutes:
         type === 'out_of_coins'
           ? 10

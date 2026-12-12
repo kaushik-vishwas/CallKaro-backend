@@ -12,6 +12,12 @@ router.patch('/profile', agentAuthRequired, agentController.updateProfile);
 router.post('/update-password', agentAuthRequired, agentController.updatePassword);
 router.get('/analytics', agentAuthRequired, agentController.analytics);
 
+const agentNotificationsController = require('../../controllers/agentNotifications.controller');
+router.get('/notifications', agentAuthRequired, agentNotificationsController.listNotifications);
+router.get('/notifications/unread-count', agentAuthRequired, agentNotificationsController.unreadCount);
+router.post('/notifications/read-all', agentAuthRequired, agentNotificationsController.markAllRead);
+router.post('/notifications/:id/read', agentAuthRequired, agentNotificationsController.markRead);
+
 router.get('/receivers/stats', agentAuthRequired, agentController.receiverStats);
 router.get(
   '/receivers/credentials',

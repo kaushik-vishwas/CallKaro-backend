@@ -1,5 +1,5 @@
 const {ok, fail} = require('../utils/response');
-const {signToken} = require('../middleware/auth');
+const {issueSessionToken} = require('../middleware/auth');
 const callerService = require('../services/caller.service');
 
 function isValidEmail(email) {
@@ -85,7 +85,7 @@ async function verifyOtp(req, res) {
       return fail(res, 'User not found for this email.', 404);
     }
 
-    const token = signToken(user);
+    const token = await issueSessionToken(user);
     return ok(
       res,
       {
@@ -182,7 +182,7 @@ async function createNewPassword(req, res) {
       return fail(res, 'User not found.', 404);
     }
 
-    const token = signToken(user);
+    const token = await issueSessionToken(user);
     return ok(
       res,
       {
@@ -209,7 +209,7 @@ async function login(req, res) {
       return fail(res, result.message, 401);
     }
 
-    const token = signToken(result.user);
+    const token = await issueSessionToken(result.user);
     return ok(
       res,
       {
@@ -231,7 +231,8 @@ async function quickLogin(req, res) {
       return fail(res, result.message, result.status || 400);
     }
 
-    const token = signToken(result.user);
+    // Quick-login accounts are shared per Wi-Fi network, so they are not single-session.
+    const token = await issueSessionToken(result.user, {singleSession: false});
     return ok(
       res,
       {

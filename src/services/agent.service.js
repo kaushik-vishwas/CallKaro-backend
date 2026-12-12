@@ -615,6 +615,10 @@ async function approveByAgent(agentId, receiverId) {
   receiver.agentApprovedAt = new Date();
   receiver.rejectionReason = '';
   await receiver.save();
+  // Tell admins it is their turn (bell icon). Never blocks the agent's approval.
+  require('./adminNotifications.service')
+    .notifyReceiverAgentApproved({receiver, agentId})
+    .catch(err => console.error('[agent.approve.adminNotice]', err?.message || err));
   return {ok: true, receiver};
 }
 

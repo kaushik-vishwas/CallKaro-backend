@@ -419,6 +419,7 @@ async function createWithdrawal(receiverId, amountInr) {
       body: `Your withdrawal of ₹${fees.amountInr.toLocaleString('en-IN')} was submitted. Verify OTP to continue.`,
       data: {amountInr: fees.amountInr, withdrawalId: withdrawal.id},
       dedupeMinutes: 2,
+      pushKey: `${withdrawal.id}:submitted`,
     });
   } catch {
     /* optional */

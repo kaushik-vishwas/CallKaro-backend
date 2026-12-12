@@ -6,13 +6,14 @@ const Call = require('../models/Call');
 const storageService = require('./storage.service');
 
 /**
- * Records an admin decision on the receiver so it stays visible on the
- * onboarding/status page (not just as a push). Keeps the latest 50.
+ * Records the admin's current decision on the receiver for the onboarding/status
+ * page. Only one status is shown at a time, so the newest decision replaces the
+ * previous one (a new warning replaces an old rejection, and so on).
  */
 function addAdminNotice(receiver, type, message = '') {
-  const list = Array.isArray(receiver.adminNotices) ? receiver.adminNotices : [];
-  list.push({type, message: String(message || '').trim().slice(0, 500), createdAt: new Date()});
-  receiver.adminNotices = list.slice(-50);
+  receiver.adminNotices = [
+    {type, message: String(message || '').trim().slice(0, 500), createdAt: new Date()},
+  ];
 }
 
 /** Push to the receiver's devices; a delivery failure must not fail the admin action. */
@@ -683,19 +684,26 @@ async function updateReceiverStatus(id, action, reasonText = '') {
     if (note.length > 500) {
       return {ok: false, message: 'Warning message must be 500 characters or fewer.'};
     }
+  } else if (action === 'delete') {
+    // Soft delete: keep the record, mark deletedAt, stop sign-in and going online.
+    if (!receiver.deletedAt) receiver.deletedAt = new Date();
+    receiver.status = 'inactive';
+    receiver.isOnline = false;
   } else {
     return {ok: false, message: 'Invalid action.'};
   }
 
-  if (action === 'block' || action === 'suspend') {
+  if (action === 'block' || action === 'suspend' || action === 'delete') {
     await require('./receiverOnlineSession.service').trackOffline(receiver.id);
   }
 
-  addAdminNotice(
-    receiver,
-    action === 'warn' ? 'warning' : action,
-    action === 'warn' ? note : receiver.rejectionReason || note,
-  );
+  if (action !== 'delete') {
+    addAdminNotice(
+      receiver,
+      action === 'warn' ? 'warning' : action,
+      action === 'warn' ? note : receiver.rejectionReason || note,
+    );
+  }
   await receiver.save();
 
   try {
@@ -797,6 +805,7 @@ async function rejectReceiver(id, reason) {
   receiver.blockedAt = null; // KYC rejection, not a block
   addAdminNotice(receiver, 'rejected', receiver.rejectionReason);
   await receiver.save();
+  await notifyReceiverSafely(receiver.id, 'reject', receiver.rejectionReason);
   return getReceiverDetail(receiver.id);
 }
 

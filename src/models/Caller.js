@@ -64,11 +64,27 @@ const callerSchema = new mongoose.Schema(
     lifetimeRechargedCoins: {type: Number, default: 0},
     /** Caller opt-out for the daily connection push notifications. */
     pushNotificationsEnabled: {type: Boolean, default: true},
+    /**
+     * Per-category push switches for event notifications. A missing key counts as ON.
+     * Inbox history is kept regardless; these only control device pushes.
+     */
+    notificationPreferences: {
+      followedOnline: {type: Boolean, default: true},
+      chatMessages: {type: Boolean, default: true},
+      missedCalls: {type: Boolean, default: true},
+      walletRecharge: {type: Boolean, default: true},
+      vipSubscription: {type: Boolean, default: true},
+      promotions: {type: Boolean, default: true},
+    },
 
     /** Admin moderation — blocked callers cannot login or chat. */
     isBlocked: {type: Boolean, default: false, index: true},
     /** Soft moderation — suspended callers cannot login until reactivated. */
     isSuspended: {type: Boolean, default: false, index: true},
+    /** Admin delete: the record is kept (never hard-deleted) and shown as Deleted. Login and API access stop. */
+    deletedAt: {type: Date, default: null, index: true},
+    /** Current login session. A new login here signs the older one out. */
+    activeSessionId: {type: String, default: null},
     moderationReason: {type: String, default: ''},
 
     /** Last chat/socket presence ping — used for Online indicators. */
