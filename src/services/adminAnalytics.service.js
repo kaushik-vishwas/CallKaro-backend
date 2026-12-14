@@ -10,15 +10,16 @@ const UserReport = require('../models/UserReport');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const {agentShareRate} = require('./callSplit.service');
 const {countPlayStoreInstalls} = require('./appInstall.service');
-const {grossByReceiver} = require('./revenue.service');
+const {grossByReceiver, paidFinalSplit, monthlyPaidFinalSplit} = require('./revenue.service');
 const PACKAGE_TONES = ['pink', 'purple', 'blue', 'gold', 'green', 'dark'];
 
+// Platform cost rates are set to 0: only the receiver and agent shares are deducted on the Net Profit page.
 const DEDUCTION_RATES = [
-  {id: 'gst', label: 'GST (18%)', rate: 0.18, color: '#ef4444'},
-  {id: 'play', label: 'Google Play (15%)', rate: 0.15, color: '#f97316'},
-  {id: 'gw', label: 'Payment GW (2%)', rate: 0.02, color: '#eab308'},
-  {id: 'video', label: 'Video API (2%)', rate: 0.02, color: '#8b5cf6'},
-  {id: 'misc', label: 'Misc (1%)', rate: 0.01, color: '#9ca3af'},
+  {id: 'gst', label: 'GST', rate: 0, color: '#ef4444'},
+  {id: 'play', label: 'Google Play', rate: 0, color: '#f97316'},
+  {id: 'gw', label: 'Payment GW', rate: 0, color: '#eab308'},
+  {id: 'video', label: 'Video API', rate: 0, color: '#8b5cf6'},
+  {id: 'misc', label: 'Misc', rate: 0, color: '#9ca3af'},
 ];
 
 const {realPaidOrderFilter} = require('./revenue.service');
@@ -873,69 +874,19 @@ async function monthlySplitSeries(months = 5) {
   start.setUTCHours(0, 0, 0, 0);
   start.setUTCMonth(start.getUTCMonth() - (months - 1));
 
-  const [orderRows, callRows] = await Promise.all([
-    Order.aggregate([
-      {
-        $match: {
-          ...realPaidOrderFilter(),
-          $or: [{paidAt: {$gte: start}}, {createdAt: {$gte: start}}],
-        },
-      },
-      {
-        $project: {
-          amount: {$ifNull: ['$amount', 0]},
-          when: {$ifNull: ['$paidAt', '$createdAt']},
-        },
-      },
-      {
-        $group: {
-          _id: {$dateToString: {format: '%Y-%m', date: '$when'}},
-          gross: {$sum: '$amount'},
-        },
-      },
-    ]),
-    Call.aggregate([
-      {
-        $match: {
-          status: 'ended',
-          $or: [
-            {endedAt: {$gte: start}},
-            {createdAt: {$gte: start}},
-          ],
-        },
-      },
-      {
-        $project: {
-          earnings: {$ifNull: ['$receiverEarningsInr', 0]},
-          when: {$ifNull: ['$endedAt', '$createdAt']},
-        },
-      },
-      {
-        $group: {
-          _id: {$dateToString: {format: '%Y-%m', date: '$when'}},
-          receiver: {$sum: '$earnings'},
-        },
-      },
-    ]),
-  ]);
-
-  const grossMap = new Map(orderRows.map(r => [r._id, Number(r.gross) || 0]));
-  const recvMap = new Map(callRows.map(r => [r._id, Number(r.receiver) || 0]));
+  const byMonth = await monthlyPaidFinalSplit({from: start});
   const series = [];
   for (let i = 0; i < months; i += 1) {
     const d = new Date(start);
     d.setUTCMonth(start.getUTCMonth() + i);
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-    const gross = grossMap.get(key) || 0;
-    const receiver = recvMap.get(key) || 0;
-    const agent = Math.round(receiver * agentShareRate());
-    const platform = Math.max(0, Math.round(gross - receiver - agent));
+    const m = byMonth.get(key) || {adminFinal: 0, agent: 0, receiver: 0, total: 0};
     series.push({
       label: d.toLocaleString('en-US', {month: 'short'}),
-      platform,
-      receiver,
-      agent,
-      gross,
+      platform: Math.round(m.adminFinal),
+      receiver: Math.round(m.receiver),
+      agent: Math.round(m.agent),
+      gross: Math.round(m.total),
     });
   }
   return series;
@@ -944,47 +895,38 @@ async function monthlySplitSeries(months = 5) {
 async function getGrossProfit({rangeDays = 30} = {}) {
   const days = clampDays(rangeDays, 30, 365);
   const since = sinceFromDays(days);
-  const [grossAgg, receiverAgg, monthly] = await Promise.all([
-    sumPaidRevenue(since),
-    Call.aggregate([
-      {$match: {status: 'ended', ...callWhenMatch(since)}},
-      {
-        $group: {
-          _id: null,
-          receiver: {$sum: {$ifNull: ['$receiverEarningsInr', 0]}},
-        },
-      },
-    ]),
+  const [finalSplit, monthly] = await Promise.all([
+    paidFinalSplit({from: since}),
     monthlySplitSeries(5),
   ]);
 
-  const totalGrossRevenue = grossAgg.total;
-  const receiverShare = Number(receiverAgg[0]?.receiver) || 0;
-  const agentShare = Math.round(receiverShare * agentShareRate());
-  const platformShare = Math.max(
-    0,
-    Math.round(totalGrossRevenue - receiverShare - agentShare),
-  );
-  const total = platformShare + receiverShare + agentShare || 1;
+  // Same basis as the admin dashboard: total talk value, split into admin (talk-time
+  // loss + admin share), agent and receiver. Paid minutes only.
+  const totalGrossRevenue = Math.round(finalSplit.total);
+  const platformShare = Math.round(finalSplit.adminFinal);
+  const receiverShare = Math.round(finalSplit.receiver);
+  const agentShare = Math.round(finalSplit.agent);
+  const total = finalSplit.total || 1;
+  const pct = amount => Math.round((amount / total) * 100);
   const split = [
     {
       id: 'platform',
-      label: 'Platform',
-      percent: Math.round((platformShare / total) * 100),
+      label: 'Admin',
+      percent: pct(finalSplit.adminFinal),
       amount: platformShare,
       color: '#1e3a8a',
     },
     {
       id: 'receiver',
       label: 'Receiver',
-      percent: Math.round((receiverShare / total) * 100),
-      amount: Math.round(receiverShare),
+      percent: pct(finalSplit.receiver),
+      amount: receiverShare,
       color: '#ec4899',
     },
     {
       id: 'agent',
       label: 'Agent',
-      percent: Math.round((agentShare / total) * 100),
+      percent: pct(finalSplit.agent),
       amount: agentShare,
       color: '#f59e0b',
     },
@@ -1002,12 +944,14 @@ async function getGrossProfit({rangeDays = 30} = {}) {
 async function getNetProfit({rangeDays = 30} = {}) {
   const days = clampDays(rangeDays, 30, 365);
   const since = sinceFromDays(days);
-  const grossAgg = await sumPaidRevenue(since);
-  const grossRevenue = grossAgg.total;
+  // Start at total talk value (paid minutes). Receiver and agent shares come out first,
+  // leaving admin's final earnings, then the platform cost rates come out.
+  const finalSplit = await paidFinalSplit({from: since});
+  const grossRevenue = Math.round(finalSplit.total);
   const waterfall = [
     {
       id: 'gross',
-      label: 'Gross Revenue',
+      label: 'Total talk value',
       value: grossRevenue,
       kind: 'start',
       color: '#1e3a8a',
@@ -1015,6 +959,22 @@ async function getNetProfit({rangeDays = 30} = {}) {
   ];
   let running = grossRevenue;
   let totalDeductions = 0;
+  const shareItems = [
+    {id: 'receiver', label: 'Receiver share', amount: Math.round(finalSplit.receiver), color: '#ec4899'},
+    {id: 'agent', label: 'Agent share', amount: Math.round(finalSplit.agent), color: '#f59e0b'},
+  ];
+  for (const item of shareItems) {
+    const amount = -item.amount;
+    totalDeductions += item.amount;
+    running += amount;
+    waterfall.push({
+      id: item.id,
+      label: item.label,
+      value: amount,
+      kind: 'deduction',
+      color: item.color,
+    });
+  }
   for (const item of DEDUCTION_RATES) {
     const amount = -Math.round(grossRevenue * item.rate);
     totalDeductions += Math.abs(amount);

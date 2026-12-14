@@ -134,6 +134,141 @@ function paidAdminShareStages({from} = {}) {
 }
 
 /**
+ * Talk-time loss per call, in coins, on paid minutes only: charged coins minus the
+ * receiver's share of the paid minutes. Welcome (free) minutes are left out on both sides.
+ */
+const PAID_TALK_LOSS_COINS = {$max: [0, {$subtract: [
+  {$ifNull: ['$coinsCharged', 0]},
+  {$cond: [
+    {$gt: [{$ifNull: ['$billedMinutes', 0]}, 0]},
+    {$multiply: [
+      {$ifNull: ['$receiverCoinsCredited', 0]},
+      {$divide: [
+        {$max: [0, {$subtract: [{$ifNull: ['$billedMinutes', 0]}, {$ifNull: ['$welcomeMinutesUsed', 0]}]}]},
+        {$ifNull: ['$billedMinutes', 0]},
+      ]},
+    ]},
+    0,
+  ]},
+]}]};
+
+/**
+ * Final split of paid talk value in [from, ...). Same basis as the admin dashboard:
+ * admin = talk-time loss + admin share, agent and receiver = their credited shares.
+ * All figures in INR.
+ */
+async function paidFinalSplit({from} = {}) {
+  const {coinsToInr} = require('./coinValue.service');
+  const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const [ledger, fin] = await Promise.all([
+    EarningLedger.aggregate([
+      {$match: ledgerMatch({from})},
+      ...freeRowFilterStages(),
+      {$group: {
+        _id: null,
+        admin: {$sum: '$meta.adminInr'},
+        agent: {$sum: '$meta.agentInr'},
+        receiver: {$sum: '$meta.receiverInr'},
+      }},
+    ]),
+    financialTotals(from),
+  ]);
+  const row = ledger[0] || {};
+  const talkLoss = round2(coinsToInr(fin.retainedCoins));
+  const admin = round2(row.admin);
+  const agent = round2(row.agent);
+  const receiver = round2(row.receiver);
+  return {
+    talkLoss,
+    adminShare: admin,
+    adminFinal: round2(talkLoss + admin),
+    agent,
+    receiver,
+    total: round2(talkLoss + admin + agent + receiver),
+  };
+}
+
+/**
+ * Same split as paidFinalSplit, per calendar month (UTC keys YYYY-MM) for months starting at `from`.
+ * Returns a Map: 'YYYY-MM' -> {adminFinal, agent, receiver, total}, INR.
+ */
+async function monthlyPaidFinalSplit({from} = {}) {
+  const Call = require('../models/Call');
+  const {coinsToInr} = require('./coinValue.service');
+  const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const [ledgerRows, callRows] = await Promise.all([
+    EarningLedger.aggregate([
+      {$match: ledgerMatch({from})},
+      ...freeRowFilterStages(),
+      {$group: {
+        _id: {$dateToString: {format: '%Y-%m', date: '$createdAt', timezone: 'UTC'}},
+        admin: {$sum: '$meta.adminInr'},
+        agent: {$sum: '$meta.agentInr'},
+        receiver: {$sum: '$meta.receiverInr'},
+      }},
+    ]),
+    Call.aggregate([
+      {$match: {status: 'ended', $or: [{endedAt: {$gte: from}}, {createdAt: {$gte: from}}]}},
+      {$group: {
+        _id: {$dateToString: {format: '%Y-%m', date: {$ifNull: ['$endedAt', '$createdAt']}, timezone: 'UTC'}},
+        coins: {$sum: PAID_TALK_LOSS_COINS},
+      }},
+    ]),
+  ]);
+  const byMonth = new Map();
+  const ensure = key => {
+    if (!byMonth.has(key)) byMonth.set(key, {talkLoss: 0, admin: 0, agent: 0, receiver: 0});
+    return byMonth.get(key);
+  };
+  for (const r of ledgerRows) {
+    const m = ensure(r._id);
+    m.admin += Number(r.admin) || 0;
+    m.agent += Number(r.agent) || 0;
+    m.receiver += Number(r.receiver) || 0;
+  }
+  for (const r of callRows) {
+    ensure(r._id).talkLoss += coinsToInr(Number(r.coins) || 0);
+  }
+  const out = new Map();
+  for (const [key, m] of byMonth) {
+    const adminFinal = round2(m.talkLoss + m.admin);
+    const agent = round2(m.agent);
+    const receiver = round2(m.receiver);
+    out.set(key, {adminFinal, agent, receiver, total: round2(adminFinal + agent + receiver)});
+  }
+  return out;
+}
+
+/**
+ * Total talk value for a set of receivers (paid minutes only), INR:
+ * pool (their credited share, from the ledger) + talk-time loss (from their calls).
+ * Optional window: from (inclusive), to (exclusive).
+ */
+async function talkValueForReceivers({receiverIds, from, to} = {}) {
+  const Call = require('../models/Call');
+  const {coinsToInr} = require('./coinValue.service');
+  const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  if (!receiverIds || receiverIds.length === 0) {
+    return {pool: 0, talkLoss: 0, total: 0};
+  }
+  const range = {};
+  if (from) range.$gte = from;
+  if (to) range.$lt = to;
+  const callMatch = {receiverId: {$in: receiverIds}, status: 'ended'};
+  if (from || to) callMatch.$or = [{endedAt: range}, {createdAt: range}];
+  const [pool, callRows] = await Promise.all([
+    grossSum({receiverIds, from, to}),
+    Call.aggregate([
+      {$match: callMatch},
+      {$group: {_id: null, coins: {$sum: PAID_TALK_LOSS_COINS}}},
+    ]),
+  ]);
+  const talkLoss = round2(coinsToInr(Number(callRows[0]?.coins) || 0));
+  const poolInr = round2(pool);
+  return {pool: poolInr, talkLoss, total: round2(poolInr + talkLoss)};
+}
+
+/**
  * Financial totals for the admin dashboard cards, from `since` onward.
  * - commission: admin share of every split (free minutes included).
  * - retainedCoins: caller-spent coins not credited to the receiver pool.
@@ -156,7 +291,7 @@ async function financialTotals(since) {
       {$match: {status: 'ended', createdAt: {$gte: since}}},
       {$group: {
         _id: null,
-        retainedCoins: {$sum: {$max: [0, {$subtract: [{$ifNull: ['$coinsCharged', 0]}, {$ifNull: ['$receiverCoinsCredited', 0]}]}]}},
+        retainedCoins: {$sum: PAID_TALK_LOSS_COINS},
         freeMinutesCoins: {$sum: {$multiply: [{$ifNull: ['$welcomeMinutesUsed', 0]}, {$ifNull: ['$coinRatePerMinute', 0]}]}},
         receiverFreeCoins: {$sum: {$multiply: [{$ifNull: ['$welcomeMinutesUsed', 0]}, {$ifNull: ['$receiverCoinsPerMinute', 0]}]}},
         promoCoins: {$sum: {$ifNull: ['$promoCoinsUsed', 0]}},
@@ -240,14 +375,19 @@ async function adminEarningsSummary(since) {
     rechargePaid: round2(rechargeAgg[0]?.amount || 0),
     rechargedCoins: fin.rechargedCoins,
     coinsPerRupee: getCoinsPerRupee(),
-    // Headline = admin commission on paid rows, the same figure the admin dashboard shows.
-    // The other lines (retained, fees, free-minute payouts) are breakdown only.
-    netAdmin: actualAdmin,
+    // Final admin earnings = admin commission on paid rows + talk-time loss on paid minutes.
+    // Free-minute amounts, withdrawal fees and the other lines are breakdown only.
+    netAdmin: round2(actualAdmin + retained),
+    // After deductions: platform-funded free-minute payouts to receivers and agents come out of admin.
+    netAdminAfterDeductions: round2(actualAdmin + retained - freeReceiver - freeAgent),
   };
 }
 
 module.exports = {
   adminEarningsSummary,
+  paidFinalSplit,
+  monthlyPaidFinalSplit,
+  talkValueForReceivers,
   freeRowFilterStages,
   financialTotals,
   paidAdminShareStages,

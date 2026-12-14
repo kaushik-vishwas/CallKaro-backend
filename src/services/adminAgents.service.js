@@ -5,7 +5,7 @@ const Agent = require('../models/Agent');
 const Receiver = require('../models/Receiver');
 
 const {agentShareRate} = require('./callSplit.service');
-const {grossByReceiver, grossSum} = require('./revenue.service');
+const {grossByReceiver, talkValueForReceivers} = require('./revenue.service');
 const coinValue = require('./coinValue.service');
 const {receiverListMetrics, formatTalkTime} = require('./adminReceivers.service');
 const storageService = require('./storage.service');
@@ -453,12 +453,18 @@ async function getAgentDetail(id) {
   const onlineNowCount = await Receiver.countDocuments({agentId: agent.id, status: 'active', isOnline: true});
   const dayMs = 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
-  const grossLast30 = await grossSum({receiverIds: ownReceiverIds, from: new Date(nowMs - 30 * dayMs)});
-  const grossPrev30 = await grossSum({
-    receiverIds: ownReceiverIds,
-    from: new Date(nowMs - 60 * dayMs),
-    to: new Date(nowMs - 30 * dayMs),
-  });
+  // Revenue = total talk value of this agent's receivers (paid minutes), same basis as the admin dashboard.
+  const talkAll = await talkValueForReceivers({receiverIds: ownReceiverIds});
+  const grossLast30 = (
+    await talkValueForReceivers({receiverIds: ownReceiverIds, from: new Date(nowMs - 30 * dayMs)})
+  ).total;
+  const grossPrev30 = (
+    await talkValueForReceivers({
+      receiverIds: ownReceiverIds,
+      from: new Date(nowMs - 60 * dayMs),
+      to: new Date(nowMs - 30 * dayMs),
+    })
+  ).total;
   const growthPct =
     grossPrev30 > 0
       ? Math.round(((grossLast30 - grossPrev30) / grossPrev30) * 100)
@@ -493,7 +499,8 @@ async function getAgentDetail(id) {
                 timezone: 'Asia/Kolkata',
               },
             },
-            total: {$sum: {$ifNull: ['$amountInr', 0]}},
+            // Agent's own share as credited on each ledger row (not a ratio of the receiver's amount).
+            total: {$sum: {$ifNull: ['$meta.agentInr', 0]}},
           },
         },
       ])
@@ -503,7 +510,7 @@ async function getAgentDetail(id) {
     ledgerByMonth.map(row => [row._id, Number(row.total) || 0]),
   );
   const totalEarnedInr = Math.round(
-    [...monthTotals.values()].reduce((s, v) => s + v, 0) * agentShareRate(),
+    [...monthTotals.values()].reduce((s, v) => s + v, 0),
   );
 
   const earningsTrend = [];
@@ -514,7 +521,7 @@ async function getAgentDetail(id) {
     const key = d.toLocaleDateString('en-CA', {timeZone: 'Asia/Kolkata'}).slice(0, 7);
     earningsTrend.push({
       month: d.toLocaleString('en-US', {month: 'short', timeZone: 'Asia/Kolkata'}),
-      value: Math.round((monthTotals.get(key) || 0) * agentShareRate()),
+      value: Math.round(monthTotals.get(key) || 0),
     });
   }
 
@@ -544,12 +551,12 @@ async function getAgentDetail(id) {
         available: availableBalance,
         // Lifetime = everything earned so far (no separate lifetime source).
         lifetimeEarnings: totalEarnedInr,
-        totalRevenueGenerated: metrics.revenue,
+        totalRevenueGenerated: talkAll.total,
       },
       revenueAnalytics: {
-        totalRevenue: metrics.revenue,
+        totalRevenue: talkAll.total,
         avgRevPerReceiver: metrics.receivers
-          ? Math.round(metrics.revenue / metrics.receivers)
+          ? Math.round(talkAll.total / metrics.receivers)
           : 0,
         monthlyRevenue: Math.round(grossLast30),
         growthPct,

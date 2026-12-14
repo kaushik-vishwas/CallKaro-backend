@@ -149,22 +149,35 @@ async function getFinancialSummary(periodInput, now = Date.now()) {
   const sharePct = value =>
     distributionTotal > 0 ? round2((value / distributionTotal) * 100) : 0;
 
-  // Platform retained comes off the top; the rest (receiver pool) is split by the configured percentages.
+  // Ledger gross is only the receiver's half of each call (the share that is split
+  // receiver / agent / admin). Talk-time loss is the other part of the charge, which
+  // admin keeps. They do not overlap, so the pool is the ledger gross as-is.
   const earn = await adminEarningsSummary(from);
-  const grossInr = round2(earn.paidGross);
-  const retainedInr = round2(earn.retained);
-  const poolInr = round2(grossInr - retainedInr);
+  const poolInr = round2(earn.paidGross);
+  const talkLossInr = round2(earn.retained);
   const pcts = configuredPercents();
   const poolPart = pct => round2((poolInr * pct) / 100);
+  const adminCommissionInr = poolPart(pcts.admin);
   const platform = {
-    grossInr,
-    retainedInr,
+    grossInr: round2(poolInr + talkLossInr),
+    talkLossInr,
+    retainedInr: talkLossInr,
     receiverPoolInr: poolInr,
+    adminCommissionInr,
+    adminTotalInr: round2(talkLossInr + adminCommissionInr),
     pool: {
-      admin: {pct: pcts.admin, inr: poolPart(pcts.admin)},
+      admin: {pct: pcts.admin, inr: adminCommissionInr},
       agent: {pct: pcts.agent, inr: poolPart(pcts.agent)},
       receiver: {pct: pcts.receiver, inr: poolPart(pcts.receiver)},
     },
+  };
+  // Final view of the total talk value: the amounts actually credited in the ledger
+  // (what agents and receivers earned, and what admin earned), plus talk-time loss for admin.
+  platform.finalSplit = {
+    total: round2(talkLossInr + adminInr + agentInr + receiverInr),
+    admin: round2(talkLossInr + adminInr),
+    agent: agentInr,
+    receiver: receiverInr,
   };
 
   const payouts = {
@@ -208,7 +221,13 @@ async function getFinancialSummary(periodInput, now = Date.now()) {
         tracked: false,
         note: 'Agents have no payout records yet, so the agent share for the period is shown as pending.',
       },
-      receiver: payouts.receiver,
+      receiver: {
+        ...payouts.receiver,
+        // Earned in the period from call and chat splits (same basis as the agent share).
+        earned: receiverInr,
+        // Unpaid share for the period, shown the same way as the agent pending amount.
+        pending: round2(Math.max(0, receiverInr - payouts.receiver.paid)),
+      },
     },
     admin: {
       previousWithdrawals: 0,
