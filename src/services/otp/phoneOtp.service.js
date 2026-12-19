@@ -9,6 +9,8 @@ const mc = require('./messageCentral.client');
 const policy = require('./policy');
 
 const HOUR_MS = 60 * 60 * 1000;
+const TEST_PROVIDER = 'testlist';
+const BYPASS_PROVIDER = 'bypass';
 const PURGE_AFTER_MS = 2 * HOUR_MS;
 
 class PhoneOtpError extends Error {
@@ -100,10 +102,16 @@ async function start({mobile, purpose, ip = '', pending = null, now = Date.now()
     }
   }
 
-  const provider = activeProvider();
+  const isTestNumber = cfg.testCode !== '' && cfg.testNumbers.includes(String(mobile).replace(/\D/g, ''));
+  const useBypass = cfg.bypass;
+  const provider = useBypass ? {name: BYPASS_PROVIDER} : isTestNumber ? {name: TEST_PROVIDER} : activeProvider();
   let sent;
   try {
-    sent = await provider.send({mobile});
+    sent = useBypass
+      ? {verificationId: '', codeHash: ''}
+      : isTestNumber
+        ? {verificationId: '', codeHash: policy.hashCode(cfg.testCode, config.jwtSecret)}
+        : await provider.send({mobile});
   } catch (error) {
     throw new PhoneOtpError(
       error?.code === 'OTP_NOT_CONFIGURED' ? 'Phone verification is not configured.' : 'We could not send the OTP. Please try again.',
@@ -163,7 +171,13 @@ async function verify({mobile, purpose, code, now = Date.now()}) {
 
   let result;
   try {
-    result = await activeProvider().validate({challenge, code: String(code).trim()});
+    if (challenge.provider === BYPASS_PROVIDER && config.phoneOtp.bypass) {
+      result = {ok: true};
+    } else if (challenge.provider === TEST_PROVIDER) {
+      result = {ok: policy.sameHash(policy.hashCode(String(code).trim(), config.jwtSecret), challenge.codeHash)};
+    } else {
+      result = await activeProvider().validate({challenge, code: String(code).trim()});
+    }
   } catch {
     throw new PhoneOtpError('We could not verify the OTP. Please try again.', 502, 'OTP_PROVIDER_ERROR');
   }

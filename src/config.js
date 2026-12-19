@@ -1,5 +1,5 @@
 const path = require('path');
-require('dotenv').config({path: path.join(__dirname, '..', '.env')});
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const config = {
   port: Number(process.env.PORT || 5000),
@@ -18,6 +18,21 @@ const config = {
     ttlMinutes: Number(process.env.PHONE_OTP_TTL_MINUTES || 5),
     /** Dev only: accept any code with the dev provider. Ignored in production. */
     devAcceptAny: String(process.env.PHONE_OTP_DEV_ACCEPT_ANY || '').toLowerCase() === 'true',
+    /**
+     * Temporary test bypass: these numbers get no SMS and accept PHONE_OTP_TEST_CODE.
+     * Only numbers in the list are affected; every other number still uses the provider.
+     */
+    testNumbers: String(process.env.PHONE_OTP_TEST_NUMBERS || '')
+      .split(',')
+      .map((n) => n.replace(/\D/g, ''))
+      .filter(Boolean),
+    testCode: String(process.env.PHONE_OTP_TEST_CODE || '').trim(),
+    /**
+     * Testing only: when OTP_BYPASS=true, any well-formed code is accepted and no
+     * SMS is sent (Message Central is skipped). Works in every environment so it
+     * can be used on production/staging when explicitly enabled by env.
+     */
+    bypass: String(process.env.OTP_BYPASS || '').toLowerCase() === 'true',
     maxAttempts: Number(process.env.PHONE_OTP_MAX_ATTEMPTS || 5),
     resendCooldownSeconds: Number(process.env.PHONE_OTP_RESEND_COOLDOWN_SECONDS || 60),
     maxSendsPerPhonePerHour: Number(process.env.PHONE_OTP_MAX_SENDS_PER_PHONE_PER_HOUR || 5),
@@ -232,4 +247,4 @@ if (config.agoraAppId && config.agoraAppCertificate) {
   );
 }
 
-module.exports = {config};
+module.exports = { config };

@@ -6,3 +6,7 @@ data/*.json
 .DS_Store
 voice-service/.venv/
 voice-service/__pycache__/
+
+.env.production
+
+.env.staging.local
