@@ -216,6 +216,8 @@ async function login(req, res) {
         token,
         accessToken: token,
         user: callerService.publicUser(result.user),
+        /** Lets the merged app route to the caller tree. Additive: older clients ignore it. */
+        role: 'caller',
       },
       'Login successful',
     );

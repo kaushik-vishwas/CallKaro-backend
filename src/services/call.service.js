@@ -13,7 +13,7 @@ const RING_TIMEOUT_MS = 45_000;
 /** How long one settlement may hold a call's billing lock before others can take it. */
 const BILLING_LOCK_MS = 8_000;
 /** Checks connected calls whose clients have gone silent (no heartbeat). */
-const PRESENCE_SWEEP_MS = 3_000;
+const PRESENCE_SWEEP_MS = 2_000;
 /** Caller wallet fields that billing changes; persisted as atomic increments. */
 const WALLET_FIELDS = ['coins', 'promoCoins', 'rewardCoins', 'welcomeTalkMinutes'];
 /** Connected calls with no heartbeat for this long are treated as abandoned. */
@@ -147,6 +147,13 @@ function publicCall(doc, {includeProvider = true, caller = null} = {}) {
         ? callBilling.billableSecondsAt(row, Date.now())
         : Number(row.durationSeconds) || 0,
     paused: row.pauseStartedAt != null,
+    // Same deadline for both apps: the moment the connection dropped + the reconnect grace.
+    pauseStartedAt: row.pauseStartedAt || null,
+    reconnectDeadlineAt: row.pauseStartedAt
+      ? new Date(
+          new Date(row.pauseStartedAt).getTime() + callBilling.RECONNECT_GRACE_MS,
+        ).toISOString()
+      : null,
     serverTime: new Date().toISOString(),
     billedMinutes: billed,
     coinsCharged: row.coinsCharged || 0,
@@ -1486,6 +1493,29 @@ async function settleAndEndLocked(call, {endReason, endAtMs}) {
     await syncReceiverCallEarnings(call);
   }
   await call.save();
+  if (endReason === 'failed') {
+    notifyCallEndedByNetwork(call);
+  }
+}
+
+/**
+ * A call that failed on the network ends for both sides at once. A side with a poor
+ * connection may not get the socket event, so both get a push as a fallback.
+ * Fire-and-forget: never blocks billing or the end.
+ */
+function notifyCallEndedByNetwork(call) {
+  const pushService = require('./pushNotification.service');
+  const payload = {
+    title: 'Call ended',
+    body: 'The call ended because the connection was lost.',
+    data: {type: 'call_ended', callId: String(call.id), reason: 'network'},
+  };
+  if (call.callerId) {
+    pushService.sendCallerPush(call.callerId, payload).catch(() => undefined);
+  }
+  if (call.receiverId) {
+    pushService.sendReceiverPush(call.receiverId, payload).catch(() => undefined);
+  }
 }
 
 /** Side effects after a call has ended (run outside the lock). */
@@ -1575,9 +1605,16 @@ async function tickLocked(call, {role = null, mediaOk = true, nowMs = Date.now()
     return {call};
   }
 
+  const wasPaused = call.pauseStartedAt != null;
   const presence = callBilling.evaluatePresence(call, {role, nowMs, mediaOk});
   if (role) {
     call.lastHeartbeatAt = new Date(nowMs);
+  }
+  // Tell both sides the moment the pause starts or clears, with the same server values.
+  if (!wasPaused && presence.paused) {
+    emitToParticipants(call, 'call:paused');
+  } else if (wasPaused && !presence.paused) {
+    emitToParticipants(call, 'call:resumed');
   }
   if (presence.shouldFail) {
     // Reconnect grace expired: settle up to the moment the media dropped.
@@ -1635,8 +1672,10 @@ async function heartbeat(auth, callId, body = {}) {
     // Another settlement is running; it already has the latest state.
     return attachCallerBalance(await Call.findOne({id: callId}));
   }
-  if (result.endedBy === 'insufficient_coins') {
+  if (result.endedBy === 'insufficient_coins' || result.endedBy === 'failed') {
     emitToParticipants(result.call, 'call:ended', {forceEnd: true});
+  }
+  if (result.endedBy === 'insufficient_coins') {
     require('./receiverRouting.service')
       .clearReceiverBusyIfIdle(result.call.receiverId)
       .catch(() => undefined);
@@ -1659,9 +1698,10 @@ async function sweepConnectedCalls() {
       const result = await withBillingLock(row.id, locked =>
         tickLocked(locked, {role: null}),
       );
-      if (result.endedBy === 'insufficient_coins') {
+      if (result.endedBy === 'insufficient_coins' || result.endedBy === 'failed') {
         emitToParticipants(result.call, 'call:ended', {forceEnd: true});
-      } else if (result.endedBy) {
+      }
+      if (result.endedBy && result.endedBy !== 'insufficient_coins') {
         await afterCallEnded(result.call);
       }
     } catch (err) {

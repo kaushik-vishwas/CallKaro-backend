@@ -7,10 +7,13 @@
  * No database or I/O here so the rules can be unit-tested directly.
  */
 
-/** A side with no heartbeat for this long is treated as disconnected (clients beat every 5s). */
-const DISCONNECT_AFTER_MS = 12_000;
+/**
+ * A side with no heartbeat for this long is treated as disconnected. Clients beat every 5s,
+ * so this allows one late beat (about 3s of jitter) before the pause starts.
+ */
+const DISCONNECT_AFTER_MS = 8_000;
 /** Reconnection grace, counted from when the disconnect was noticed. */
-const RECONNECT_GRACE_MS = 15_000;
+const RECONNECT_GRACE_MS = 30_000;
 
 function toMs(value) {
   if (value == null || value === '') return null;
@@ -81,10 +84,12 @@ function evaluatePresence(call, {role = null, nowMs, mediaOk = true}) {
     call.pauseDetectedAt = null;
   }
 
+  // The grace runs from when the connection actually dropped (pause start), so the
+  // poor side's own 30s timer and the server's end land on the same moment.
   const stillPaused = toMs(call.pauseStartedAt) != null;
-  const detectedMs = toMs(call.pauseDetectedAt);
+  const pauseStartMs = toMs(call.pauseStartedAt);
   const shouldFail =
-    stillPaused && detectedMs != null && nowMs - detectedMs >= RECONNECT_GRACE_MS;
+    stillPaused && pauseStartMs != null && nowMs - pauseStartMs >= RECONNECT_GRACE_MS;
   return {paused: stillPaused, shouldFail};
 }
 

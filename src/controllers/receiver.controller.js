@@ -117,6 +117,8 @@ async function login(req, res) {
         accessToken: token,
         user,
         mustChangePassword: user.mustChangePassword,
+        /** Lets the merged app route to the receiver tree. Additive: older clients ignore it. */
+        role: 'receiver',
       },
       'Login successful',
     );

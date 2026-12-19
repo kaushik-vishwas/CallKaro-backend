@@ -71,7 +71,7 @@ test('a silent side pauses billing from its last heartbeat', () => {
 
 test('reconnect within grace resumes and excludes the paused time', () => {
   const call = freshCall();
-  play(call, {caller: [5, 20], receiver: [5, 40]});
+  play(call, {caller: [5, 20], receiver: [5, 48]});
   // Caller back at 50s: paused from 20s to 50s = 30s excluded.
   const r = evaluatePresence(call, {role: 'caller', nowMs: at(50), mediaOk: true});
   assert.equal(r.paused, false);
@@ -79,16 +79,16 @@ test('reconnect within grace resumes and excludes the paused time', () => {
   assert.equal(billableSecondsAt(call, at(60)), 30);
 });
 
-test('no reconnect within the 15s grace fails the call', () => {
+test('no reconnect within the 30s grace fails the call', () => {
   const call = freshCall();
   play(call, {caller: [5, 20], receiver: [5, 40]});
-  // Disconnect noticed at the receiver's 35s beat, so the grace runs from 35s.
-  assert.equal(call.pauseDetectedAt.getTime(), at(35));
+  // Caller went silent at 20s (pause start), so the grace runs from 20s, not from detection.
+  assert.equal(call.pauseStartedAt.getTime(), at(20));
 
-  const almost = evaluatePresence(call, {role: 'receiver', nowMs: at(35) + RECONNECT_GRACE_MS - 1000});
+  const almost = evaluatePresence(call, {role: 'receiver', nowMs: at(20) + RECONNECT_GRACE_MS - 1000});
   assert.equal(almost.shouldFail, false);
 
-  const late = evaluatePresence(call, {role: 'receiver', nowMs: at(35) + RECONNECT_GRACE_MS});
+  const late = evaluatePresence(call, {role: 'receiver', nowMs: at(20) + RECONNECT_GRACE_MS});
   assert.equal(late.shouldFail, true);
   // Settlement stops at the pause start, so the outage is not billed.
   assert.equal(billableSecondsAt(call, at(70)), 20);
@@ -112,5 +112,104 @@ test('repeated sweeps keep the first pause start and detection time', () => {
   play(call, {caller: [5, 20], receiver: [5, 40]});
   evaluatePresence(call, {role: null, nowMs: at(43)});
   assert.equal(call.pauseStartedAt.getTime(), at(20));
-  assert.equal(call.pauseDetectedAt.getTime(), at(35));
+  // With the 8s window the caller is first seen as silent at the receiver's 30s beat.
+  assert.equal(call.pauseDetectedAt.getTime(), at(30));
+});
+
+// ---- Detection timing, delayed heartbeats, reconnection and permanent loss ----
+
+const {DISCONNECT_AFTER_MS} = require('../src/services/callBilling');
+
+test('a late heartbeat inside the detection window does not pause the clock', () => {
+  const call = freshCall();
+  // Caller beats at 5s and 12s (a 7s gap, slower than 5s but inside the window).
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  evaluatePresence(call, {role: 'caller', nowMs: at(12)});
+  const r = evaluatePresence(call, {role: 'receiver', nowMs: at(12)});
+  assert.equal(r.paused, false);
+  assert.equal(call.pauseStartedAt, null);
+});
+
+test('detection window is 8s: a side silent for longer pauses at its last heartbeat', () => {
+  assert.equal(DISCONNECT_AFTER_MS, 8000);
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(10)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(10)});
+  // The receiver keeps beating; the caller's last beat was at 10s.
+  const r = evaluatePresence(call, {role: 'receiver', nowMs: at(10) + DISCONNECT_AFTER_MS + 1000});
+  assert.equal(r.paused, true);
+  // Pause starts at the caller's last heartbeat, not at the moment it was noticed.
+  assert.equal(call.pauseStartedAt.getTime(), at(10));
+});
+
+test('sweep-only detection (no heartbeat from either side) still pauses within one sweep', () => {
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  // Both silent after 5s; the sweep runs at 2s intervals, so detection is within 2s of the window.
+  const r = evaluatePresence(call, {role: null, nowMs: at(5) + DISCONNECT_AFTER_MS + 2000});
+  assert.equal(r.paused, true);
+  assert.equal(call.pauseStartedAt.getTime(), at(5));
+});
+
+test('reconnect before the deadline resumes; billing excludes the pause', () => {
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  // Caller silent from 5s; receiver beats at 20s -> paused from 5s.
+  evaluatePresence(call, {role: 'receiver', nowMs: at(20)});
+  const pauseStart = call.pauseStartedAt.getTime();
+  assert.equal(pauseStart, at(5));
+  // Caller returns at 25s (before the 35s deadline).
+  const back = evaluatePresence(call, {role: 'caller', nowMs: at(25)});
+  assert.equal(back.paused, false);
+  assert.equal(back.shouldFail, false);
+  assert.equal(call.pausedMs, 20_000);
+  // Deadline the server publishes = pause start + grace.
+  assert.equal(pauseStart + RECONNECT_GRACE_MS, at(35));
+  // Billable time at 30s: 25s connected minus 20s paused (seconds from connect to 30s = 30 - 20).
+  assert.equal(billableSecondsAt(call, at(30)), 10);
+});
+
+test('permanent loss: the call fails exactly at the deadline and billing freezes at the drop', () => {
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  // Receiver keeps beating, caller never returns.
+  evaluatePresence(call, {role: 'receiver', nowMs: at(20)});
+  const before = evaluatePresence(call, {role: 'receiver', nowMs: at(5) + RECONNECT_GRACE_MS - 1000});
+  assert.equal(before.shouldFail, false);
+  const at30 = evaluatePresence(call, {role: 'receiver', nowMs: at(5) + RECONNECT_GRACE_MS});
+  assert.equal(at30.shouldFail, true);
+  // Billed only up to the drop: connected at 0s, dropped at 5s -> 5 billable seconds.
+  assert.equal(billableSecondsAt(call, at(60)), 5);
+});
+
+test('media-lost report pauses immediately, even when heartbeats still arrive', () => {
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  const r = evaluatePresence(call, {role: 'caller', nowMs: at(9), mediaOk: false});
+  assert.equal(r.paused, true);
+  assert.equal(call.pauseStartedAt.getTime(), at(9));
+});
+
+test('audit: a heartbeat gap longer than 8s pauses even on a live but slow connection', () => {
+  // Documents the false-pause risk of the 8s window: a late beat of 9s pauses the clock.
+  const call = freshCall();
+  evaluatePresence(call, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(5)});
+  evaluatePresence(call, {role: 'receiver', nowMs: at(9)});
+  const r = evaluatePresence(call, {role: 'caller', nowMs: at(14)}); // caller's next beat, 9s after the last
+  assert.equal(r.paused, false); // the caller is back, but the receiver's gap was 5s -> not paused
+  assert.equal(call.pauseStartedAt, null);
+  // Receiver silent for 9s while the caller keeps beating -> the receiver's side pauses.
+  const call2 = freshCall();
+  evaluatePresence(call2, {role: 'caller', nowMs: at(5)});
+  evaluatePresence(call2, {role: 'receiver', nowMs: at(5)});
+  evaluatePresence(call2, {role: 'caller', nowMs: at(10)});
+  const r2 = evaluatePresence(call2, {role: 'caller', nowMs: at(14)});
+  assert.equal(r2.paused, true);
+  assert.equal(call2.pauseStartedAt.getTime(), at(5));
 });

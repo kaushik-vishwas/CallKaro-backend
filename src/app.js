@@ -8,6 +8,9 @@ const agoraVideo = require('./services/agoraVideo.service');
 
 function createApp() {
   const app = express();
+  // Behind one reverse proxy (Render): trust only the nearest hop so req.ip is the
+  // client address (used by OTP IP rate limits). Must be set before any middleware.
+  app.set('trust proxy', 1);
 
   app.use(
     cors({

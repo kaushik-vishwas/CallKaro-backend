@@ -179,6 +179,9 @@ function toListItem(caller, recharge = emptyRecharge(), calls = emptyCalls()) {
     location: '',
     registeredAt: formatDateLabel(caller.createdAt),
     coins: caller.coins || 0,
+    // Check-in (campaign) coins are kept in promoCoins; daily reward coins in rewardCoins.
+    promoCoins: caller.promoCoins || 0,
+    rewardCoins: caller.rewardCoins || 0,
     totalRecharge: recharge.totalRecharge || 0,
     calls: calls.total || 0,
     vip: isVipActive(caller),

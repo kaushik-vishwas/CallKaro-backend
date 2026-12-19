@@ -43,14 +43,17 @@ const receiverSchema = new mongoose.Schema(
   {
     id: {type: String, required: true, unique: true, index: true},
     agentId: {type: String, required: true, index: true},
-    name: {type: String, required: true, trim: true},
-    age: {type: Number, required: true, min: 18, max: 80},
+    // Self-registered receivers start as 'draft' with no name or age: they are
+    // collected in onboarding. Agent-created records always have both.
+    name: {type: String, required() { return this.status !== 'draft'; }, trim: true, default: ''},
+    age: {type: Number, min: 18, max: 80, required() { return this.status !== 'draft'; }},
     gender: {
       type: String,
       enum: ['male', 'female', 'other'],
       required: true,
     },
-    level: {type: Number, enum: [1, 2, 3], required: true},
+    /** Default 1 for every new receiver (self-registered or agent-created). Admin/agent may change it. */
+    level: {type: Number, enum: [1, 2, 3], required: true, default: 1},
     /** @deprecated Free 5‑min discover uses top leaderboard rankers, not this flag. */
     isSpecial: {type: Boolean, default: false, index: true},
     status: {
@@ -69,6 +72,9 @@ const receiverSchema = new mongoose.Schema(
     },
     onboardingToken: {type: String, required: true, unique: true, index: true},
     loginEmail: {type: String, lowercase: true, trim: true, default: ''},
+    /** Verified mobile (unified auth). Optional for legacy receivers until they verify. */
+    phone: {type: String, default: ''},
+    phoneVerifiedAt: {type: Date, default: null},
     temporaryPassword: {type: String, default: ''},
     passwordHash: {type: String, default: ''},
     /** True until receiver sets their own password in the app. */
@@ -98,6 +104,8 @@ const receiverSchema = new mongoose.Schema(
     agentApprovedAt: {type: Date, default: null},
     /** Result of the onboarding voice/gender check (status: passed | failed | manual_review). */
     audioVerification: {type: mongoose.Schema.Types.Mixed, default: null},
+    /** Per-login gate: agentCodeAt and genderAt. Cleared on every login. */
+    loginGate: {type: mongoose.Schema.Types.Mixed, default: () => ({})},
     totalHours: {type: Number, default: 0},
     earnings: {type: Number, default: 0},
     /** Available wallet balance (INR). */

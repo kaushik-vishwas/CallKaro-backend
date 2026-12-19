@@ -19,6 +19,9 @@ const callerSchema = new mongoose.Schema(
     },
     name: {type: String, required: true, trim: true},
     phone: {type: String, default: ''},
+    /** Set at unified registration (Male). Null for accounts created before unified auth. */
+    gender: {type: String, enum: ['male', 'female', null], default: null},
+    phoneVerifiedAt: {type: Date, default: null},
     profile: {type: String, default: ''},
     avatarUrl: {type: String, default: ''},
     passwordHash: {type: String, required: true},

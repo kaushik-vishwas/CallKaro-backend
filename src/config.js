@@ -9,6 +9,28 @@ const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   otpTtlMinutes: Number(process.env.OTP_TTL_MINUTES || 10),
   otpLength: Number(process.env.OTP_LENGTH || 4),
+  /**
+   * Mobile (SMS) OTP for unified registration. Credentials come only from env;
+   * nothing is hardcoded. provider 'dev' is refused when NODE_ENV=production.
+   */
+  phoneOtp: {
+    provider: String(process.env.PHONE_OTP_PROVIDER || 'messagecentral').trim().toLowerCase(),
+    ttlMinutes: Number(process.env.PHONE_OTP_TTL_MINUTES || 5),
+    /** Dev only: accept any code with the dev provider. Ignored in production. */
+    devAcceptAny: String(process.env.PHONE_OTP_DEV_ACCEPT_ANY || '').toLowerCase() === 'true',
+    maxAttempts: Number(process.env.PHONE_OTP_MAX_ATTEMPTS || 5),
+    resendCooldownSeconds: Number(process.env.PHONE_OTP_RESEND_COOLDOWN_SECONDS || 60),
+    maxSendsPerPhonePerHour: Number(process.env.PHONE_OTP_MAX_SENDS_PER_PHONE_PER_HOUR || 5),
+    maxSendsPerIpPerHour: Number(process.env.PHONE_OTP_MAX_SENDS_PER_IP_PER_HOUR || 20),
+    messageCentral: {
+      baseUrl: String(process.env.MESSAGE_CENTRAL_BASE_URL || 'https://cpaas.messagecentral.com').replace(/\/$/, ''),
+      customerId: String(process.env.MESSAGE_CENTRAL_CUSTOMER_ID || '').trim(),
+      /** Base-64 key issued by Message Central for the customer ID. Never logged. */
+      key: String(process.env.MESSAGE_CENTRAL_KEY || '').trim(),
+      countryCode: String(process.env.MESSAGE_CENTRAL_COUNTRY_CODE || '91').replace(/\D/g, ''),
+      otpLength: Number(process.env.MESSAGE_CENTRAL_OTP_LENGTH || 6),
+    },
+  },
   // Used only when EMAIL is not configured (local fallback)
   devOtp: process.env.DEV_OTP || '1234',
   emailUser: (process.env.EMAIL_USER || '').trim(),
