@@ -1,15 +1,15 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const {config} = require('../config');
+const { config } = require('../config');
 const Admin = require('../models/Admin');
 const Otp = require('../models/Otp');
-const {sendOtpEmail, isEmailConfigured} = require('./email.service');
+const { sendOtpEmail, isEmailConfigured } = require('./email.service');
 const {
   signToken,
   signChallengeToken,
   verifyChallengeToken,
 } = require('../middleware/auth');
-const {ensureDemoAdmin} = require('../bootstrap/ensureDemoAdmin');
+const { ensureDemoAdmin } = require('../bootstrap/ensureDemoAdmin');
 
 const ADMIN_OTP_LENGTH = 6;
 const DEMO_ADMIN_EMAIL = 'admin@callkaro.com';
@@ -35,26 +35,29 @@ function generateAdminOtp() {
 }
 
 async function findAdminByEmail(email) {
-  return Admin.findOne({email: String(email).toLowerCase().trim()});
+  return Admin.findOne({ email: String(email).toLowerCase().trim() });
 }
 
 async function findAdminById(id) {
-  return Admin.findOne({id});
+  return Admin.findOne({ id });
 }
 
 async function saveAdminOtp(email, purpose) {
   const hasEmailConfig = isEmailConfigured();
+  const bypass = config.phoneOtp.bypass;
   // Prefer real 6-digit OTP when email works; otherwise use padded DEV_OTP.
-  const otp = hasEmailConfig || process.env.NODE_ENV === 'production'
-    ? generateAdminOtp()
-    : String(config.devOtp || '123456').padStart(ADMIN_OTP_LENGTH, '0').slice(-ADMIN_OTP_LENGTH);
+  const otp = bypass
+    ? String(config.devOtp || '123456').padStart(ADMIN_OTP_LENGTH, '0').slice(-ADMIN_OTP_LENGTH)
+    : hasEmailConfig || process.env.NODE_ENV === 'production'
+      ? generateAdminOtp()
+      : String(config.devOtp || '123456').padStart(ADMIN_OTP_LENGTH, '0').slice(-ADMIN_OTP_LENGTH);
   const expiresAt = new Date(Date.now() + config.otpTtlMinutes * 60 * 1000);
   const normalizedEmail = email.toLowerCase();
 
   await Otp.findOneAndUpdate(
-    {email: normalizedEmail, purpose},
-    {email: normalizedEmail, purpose, otp, expiresAt},
-    {upsert: true, new: true, setDefaultsOnInsert: true},
+    { email: normalizedEmail, purpose },
+    { email: normalizedEmail, purpose, otp, expiresAt },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
   );
 
   const emailResult = await sendOtpEmail({
@@ -71,31 +74,46 @@ async function saveAdminOtp(email, purpose) {
 
   // Production: never returned to the client (email only).
   // Non-production: returned as debugOtp so the admin panel can show it on screen.
+  // With the OTP bypass enabled, always return it so the panel can show it.
   return {
-    otp: process.env.NODE_ENV === 'production' ? undefined : otp,
+    otp:
+      config.phoneOtp.bypass || process.env.NODE_ENV !== 'production'
+        ? otp
+        : undefined,
     otpExpiresInMinutes: config.otpTtlMinutes,
     emailSent: emailResult.sent,
   };
 }
 
 async function verifyAdminOtp(email, otp, purpose) {
+  const bypass = config.phoneOtp.bypass;
+  // Testing only: with OTP_BYPASS=true, accept any well-formed code for login
+  // (skips the stored/email OTP check). Password reset is never bypassed.
+  if (bypass && purpose === 'admin-login') {
+    const cleaned = String(otp || '').replace(/\D/g, '');
+    if (cleaned.length === ADMIN_OTP_LENGTH) {
+      return { ok: true };
+    }
+    return { ok: false, message: 'Enter the complete 6-digit code.' };
+  }
+
   const record = await Otp.findOne({
     email: String(email).toLowerCase(),
     purpose,
   });
 
   if (!record) {
-    return {ok: false, message: 'OTP not found. Please request a new one.'};
+    return { ok: false, message: 'OTP not found. Please request a new one.' };
   }
   if (Date.now() > new Date(record.expiresAt).getTime()) {
-    return {ok: false, message: 'OTP expired. Please request a new one.'};
+    return { ok: false, message: 'OTP expired. Please request a new one.' };
   }
   if (String(record.otp) !== String(otp)) {
-    return {ok: false, message: 'Invalid OTP.'};
+    return { ok: false, message: 'Invalid OTP.' };
   }
 
-  await Otp.deleteOne({_id: record._id});
-  return {ok: true};
+  await Otp.deleteOne({ _id: record._id });
+  return { ok: true };
 }
 
 /**
@@ -115,12 +133,12 @@ async function login(email, password) {
   }
 
   if (!admin || !admin.isActive) {
-    return {ok: false, message: 'Invalid email or password.'};
+    return { ok: false, message: 'Invalid email or password.' };
   }
 
   const match = await bcrypt.compare(String(password), admin.passwordHash);
   if (!match) {
-    return {ok: false, message: 'Invalid email or password.'};
+    return { ok: false, message: 'Invalid email or password.' };
   }
 
   const otpInfo = await saveAdminOtp(admin.email, 'admin-login');
@@ -144,12 +162,12 @@ async function verifyLoginOtp(challengeToken, otp) {
   try {
     payload = verifyChallengeToken(challengeToken);
   } catch {
-    return {ok: false, message: 'Login session expired. Please sign in again.'};
+    return { ok: false, message: 'Login session expired. Please sign in again.' };
   }
 
   const admin = await findAdminById(payload.sub);
   if (!admin || !admin.isActive) {
-    return {ok: false, message: 'Admin account not found.'};
+    return { ok: false, message: 'Admin account not found.' };
   }
 
   const otpResult = await verifyAdminOtp(admin.email, otp, 'admin-login');
@@ -158,8 +176,8 @@ async function verifyLoginOtp(challengeToken, otp) {
   admin.lastLoginAt = new Date();
   await admin.save();
 
-  const token = signToken(admin, {role: 'admin'});
-  return {ok: true, token, admin};
+  const token = signToken(admin, { role: 'admin' });
+  return { ok: true, token, admin };
 }
 
 async function resendLoginOtp(challengeToken) {
@@ -167,12 +185,12 @@ async function resendLoginOtp(challengeToken) {
   try {
     payload = verifyChallengeToken(challengeToken);
   } catch {
-    return {ok: false, message: 'Login session expired. Please sign in again.'};
+    return { ok: false, message: 'Login session expired. Please sign in again.' };
   }
 
   const admin = await findAdminById(payload.sub);
   if (!admin || !admin.isActive) {
-    return {ok: false, message: 'Admin account not found.'};
+    return { ok: false, message: 'Admin account not found.' };
   }
 
   const otpInfo = await saveAdminOtp(admin.email, 'admin-login');
@@ -202,23 +220,23 @@ async function requestPasswordReset(email) {
   };
 }
 
-async function resetPassword({email, otp, newPassword}) {
+async function resetPassword({ email, otp, newPassword }) {
   const admin = await findAdminByEmail(email);
   if (!admin || !admin.isActive) {
-    return {ok: false, message: 'Invalid reset request.'};
+    return { ok: false, message: 'Invalid reset request.' };
   }
 
   const otpResult = await verifyAdminOtp(admin.email, otp, 'admin-reset');
   if (!otpResult.ok) return otpResult;
 
   if (String(newPassword).length < 8) {
-    return {ok: false, message: 'Password must be at least 8 characters.'};
+    return { ok: false, message: 'Password must be at least 8 characters.' };
   }
 
   admin.passwordHash = await bcrypt.hash(String(newPassword), 10);
   admin.passwordChangedAt = new Date();
   await admin.save();
-  return {ok: true};
+  return { ok: true };
 }
 
 module.exports = {
