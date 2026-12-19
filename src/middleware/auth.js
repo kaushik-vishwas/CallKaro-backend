@@ -4,6 +4,7 @@ const {config} = require('../config');
 const {fail} = require('../utils/response');
 const {isReceiverLockedOut, receiverLockoutMessage} = require('../utils/receiverAccess');
 
+
 function signToken(user, {role = 'caller', sid = null} = {}) {
   return jwt.sign(
     {
