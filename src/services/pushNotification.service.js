@@ -778,6 +778,7 @@ const CALLER_EVENT_RULES = {
   vip_failed: {category: 'vip', urgent: true, pref: 'vipSubscription'},
   vip_expiring: {category: 'vip', urgent: false, pref: 'vipSubscription'},
   vip_expired: {category: 'vip', urgent: false, pref: 'vipSubscription'},
+  level_up: {category: 'milestones', urgent: false, pref: 'levelUpdates'},
   offer: {category: 'promotions', urgent: false, pref: 'promotions'},
 };
 
@@ -1131,6 +1132,7 @@ async function sendCallerEventPushes(ready) {
         sound: 'default',
         channelId: item.channelId || CALLER_CHANNEL_ID,
         priority: 'high',
+        ...(item.row.type === 'recharge_success' ? {categoryId: 'recharge_success'} : {}),
         ...(item.ttl ? {ttl: item.ttl} : {}),
         data: {
           ...item.data,
@@ -1311,6 +1313,7 @@ const RECEIVER_EVENT_RULES = {
   admin_rejected: ACCOUNT_RULE,
   admin_warned: ACCOUNT_RULE,
   admin_activated: ACCOUNT_RULE,
+  admin_approved: ACCOUNT_RULE,
   kyc_pending: {category: 'account', urgent: false, pref: 'accountUpdates'},
   level_up: {category: 'milestones', urgent: false, pref: 'accountUpdates'},
   milestone_reached: {category: 'milestones', urgent: false, pref: 'accountUpdates'},

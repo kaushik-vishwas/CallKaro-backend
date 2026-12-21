@@ -74,7 +74,7 @@ function hourBucket(date) {
 // midnight, "Last 7 Days" = today + previous 6 days, etc.
 const TZ = 'Asia/Kolkata';
 const TZ_OFFSET_MS = 330 * 60 * 1000;
-const ALLOWED_RANGES = [1, 7, 30, 90];
+const ALLOWED_RANGES = [1, 7, 30, 90, 3650];
 
 function normalizeRange(value, fallback = 7) {
   const n = Number(value);

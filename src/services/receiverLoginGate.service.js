@@ -86,7 +86,17 @@ async function submitGender(receiverId, audioBuffer) {
   if (!passed) {
     return {ok: true, passed: false, message: 'The voice check did not match your profile. Speak clearly and try again.'};
   }
-  await Receiver.updateOne({id: receiverId}, {$set: {'loginGate.genderAt': new Date()}});
+  // The same voice check counts for onboarding, so a receiver is not asked for it twice.
+  const now = new Date();
+  await Receiver.updateOne(
+    {id: receiverId},
+    {
+      $set: {
+        'loginGate.genderAt': now,
+        audioVerification: {status: 'passed', reason: 'Voice check passed at login', checkedAt: now, source: 'login_gate'},
+      },
+    },
+  );
   return {ok: true, passed: true};
 }
 

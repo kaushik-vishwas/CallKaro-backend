@@ -430,6 +430,11 @@ async function notifyReceiverAdminAction({
       title: 'Account reactivated',
       body: 'Your account is active again. You can go online and accept calls.',
     },
+    approve: {
+      type: 'admin_approved',
+      title: 'Profile approved',
+      body: 'Welcome to CallKaro! Your profile is approved. You can go online and accept calls.',
+    },
     reject: {
       type: 'admin_rejected',
       title: 'Application rejected',

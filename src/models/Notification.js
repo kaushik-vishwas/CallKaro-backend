@@ -32,6 +32,7 @@ const NOTIFICATION_TYPES = [
   'admin_suspended',
   'admin_warned',
   'admin_activated',
+  'admin_approved',
   'level_up',
   'milestone_reached',
   'chat_request',

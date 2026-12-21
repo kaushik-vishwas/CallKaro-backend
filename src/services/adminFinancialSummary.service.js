@@ -20,7 +20,7 @@ const {getCallSplit} = require('./callSplit.service');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TZ_OFFSET_MS = 330 * 60 * 1000; // IST is UTC+05:30, no DST
 
-const PERIODS = ['daily', 'monthly', 'last90', 'all'];
+const PERIODS = ['daily', 'last7', 'last30', 'last90', 'all'];
 
 function istDayStart(ts) {
   const shifted = ts + TZ_OFFSET_MS;
@@ -32,6 +32,12 @@ function periodStart(period, now = Date.now()) {
   if (period === 'monthly') {
     const d = new Date(now + TZ_OFFSET_MS);
     return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - TZ_OFFSET_MS);
+  }
+  if (period === 'last7') {
+    return new Date(istDayStart(now) - 6 * DAY_MS);
+  }
+  if (period === 'last30') {
+    return new Date(istDayStart(now) - 29 * DAY_MS);
   }
   if (period === 'last90') {
     return new Date(istDayStart(now) - 89 * DAY_MS);

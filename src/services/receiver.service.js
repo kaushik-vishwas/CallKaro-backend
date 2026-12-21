@@ -1,6 +1,12 @@
 const Receiver = require('../models/Receiver');
 const {config} = require('../config');
 const storageService = require('./storage.service');
+const policy = require('./otp/policy');
+
+/** Onboarding profile photo limits (receiver onboarding form). */
+const ONBOARD_MIN_PHOTOS = 2;
+const ONBOARD_MAX_PHOTOS = 7;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const bcrypt = require('bcryptjs');
 const {vipProgress} = require('./leaderboard.service');
 const EarningLedger = require('../models/EarningLedger');
@@ -37,7 +43,7 @@ function plainDoc(doc) {
 
 function normalizePhotos(photos) {
   if (!Array.isArray(photos)) return [];
-  return photos.map(url => storageService.toStorageUrl(url)).slice(0, 5);
+  return photos.map(url => storageService.toStorageUrl(url)).slice(0, ONBOARD_MAX_PHOTOS);
 }
 
 function normalizeDocuments(documents) {
@@ -100,10 +106,13 @@ async function publicOnboardingReceiver(receiver) {
     })),
     audioVerified: ['passed', 'manual_review'].includes(
       receiver.audioVerification?.status,
-    ),
+    ) || Boolean(receiver.loginGate?.genderAt),
     bio: receiver.bio || '',
     languages: receiver.languages || [],
     photos,
+    email: receiver.loginEmail || '',
+    phone: receiver.phone || '',
+    termsAccepted: Boolean(receiver.termsAcceptedAt),
     bank: {
       holderName: bank.holderName || receiver.name,
       accountNumber: bank.accountNumber || '',
@@ -121,6 +130,17 @@ async function publicOnboardingReceiver(receiver) {
 
 async function findByOnboardingToken(token) {
   return Receiver.findOne({onboardingToken: token});
+}
+
+/** The web onboarding form link for this receiver (same format the agent panel shares). */
+function buildOwnOnboardingLink(receiver) {
+  const base = String(config.onboardingBaseUrl || 'http://localhost:5174').replace(/\/$/, '');
+  const slug =
+    String(receiver.name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '') || 'receiver';
+  return `${base}/useregistration/${slug}?token=${encodeURIComponent(receiver.onboardingToken)}`;
 }
 
 async function getOnboarding(token) {
@@ -144,6 +164,16 @@ async function saveOnboarding(token, payload = {}) {
     };
   }
 
+  if (typeof payload.name === 'string' && payload.name.trim()) {
+    receiver.name = payload.name.trim();
+  }
+  if (payload.age !== undefined && payload.age !== null && payload.age !== '') {
+    const age = Number(payload.age);
+    if (!Number.isInteger(age) || age < 18 || age > 80) {
+      return {ok: false, message: 'Age must be between 18 and 80.', status: 400};
+    }
+    receiver.age = age;
+  }
   if (typeof payload.bio === 'string') receiver.bio = payload.bio.trim();
   if (Array.isArray(payload.languages)) {
     receiver.languages = payload.languages
@@ -159,6 +189,42 @@ async function saveOnboarding(token, payload = {}) {
       ifsc: payload.bank.ifsc || '',
       upiId: payload.bank.upiId || '',
     };
+  }
+
+  if (payload.contact && typeof payload.contact === 'object') {
+    const email = String(payload.contact.email || '').toLowerCase().trim();
+    if (!EMAIL_RE.test(email)) {
+      return {ok: false, message: 'Enter a valid email address.', status: 400};
+    }
+    if (email !== receiver.loginEmail) {
+      const taken = await findByLoginEmail(email);
+      if (taken && taken.id !== receiver.id) {
+        return {ok: false, message: 'This email is already in use.', status: 400};
+      }
+      receiver.loginEmail = email;
+    }
+
+    // The phone is verified at sign-up, so it is only checked when the caller sends one.
+    if (payload.contact.phone !== undefined) {
+      const mobile = policy.normalizeIndianMobile(payload.contact.phone);
+      if (!mobile) {
+        return {ok: false, message: 'Enter a valid 10-digit mobile number.', status: 400};
+      }
+      if (mobile !== receiver.phone) {
+        if (receiver.phoneVerifiedAt) {
+          return {
+            ok: false,
+            message: 'This mobile number is already verified and cannot be changed here.',
+            status: 400,
+          };
+        }
+        receiver.phone = mobile;
+      }
+    }
+  }
+
+  if (payload.termsAccepted === true && !receiver.termsAcceptedAt) {
+    receiver.termsAcceptedAt = new Date();
   }
 
   const nextKyc = {
@@ -233,35 +299,35 @@ async function saveOnboarding(token, payload = {}) {
 
 function validateSubmission(receiver, payload) {
   const photos = payload.photos ?? receiver.photos ?? [];
-  const languages = payload.languages ?? receiver.languages ?? [];
-  const bio = (payload.bio ?? receiver.bio ?? '').trim();
   const bank = payload.bank ?? receiver.bank ?? {};
-  const docs = Array.isArray(payload.kyc?.documents)
-    ? payload.kyc.documents
-    : receiver.kyc?.documents ?? [];
   const videoUrl = payload.kyc?.videoUrl || receiver.kyc?.videoUrl || '';
 
-  if (!Array.isArray(photos) || photos.length < 3) {
-    return 'Upload at least 3 profile photos.';
+  if (!Array.isArray(photos) || photos.length < ONBOARD_MIN_PHOTOS) {
+    return `Upload at least ${ONBOARD_MIN_PHOTOS} profile photos.`;
   }
-  if (bio.length < 20) {
-    return 'Bio must be at least 20 characters.';
+  if (photos.length > ONBOARD_MAX_PHOTOS) {
+    return `You can upload a maximum of ${ONBOARD_MAX_PHOTOS} photos.`;
   }
-  if (!languages.length) {
-    return 'Select at least one language.';
+  const age = receiver.age;
+  if (!Number.isInteger(age) || age < 18 || age > 80) {
+    return 'Enter your age (18 to 80).';
   }
-  if (languages.length > 3) {
-    return 'You can select a maximum of 3 languages.';
-  }
-  if (!bank.holderName?.trim() || !bank.accountNumber?.trim() || !bank.ifsc?.trim()) {
+  if (
+    !bank.holderName?.trim() ||
+    !bank.accountNumber?.trim() ||
+    !bank.ifsc?.trim() ||
+    !bank.upiId?.trim()
+  ) {
     return 'Complete bank account details.';
   }
-  const required = ['aadhaar', 'pan', 'passbook'];
-  const uploaded = new Set(
-    docs.map(doc => (typeof doc?.toObject === 'function' ? doc.toObject().id : doc.id)),
-  );
-  if (!required.every(id => uploaded.has(id))) {
-    return 'Upload all required KYC documents.';
+  if (!EMAIL_RE.test(String(receiver.loginEmail || ''))) {
+    return 'Add a valid email address.';
+  }
+  if (!policy.normalizeIndianMobile(receiver.phone)) {
+    return 'Add a valid 10-digit mobile number.';
+  }
+  if (!receiver.termsAcceptedAt) {
+    return 'Accept the Terms & Conditions to continue.';
   }
   if (!String(videoUrl).trim()) {
     return 'Record or upload a verification video.';
@@ -310,7 +376,8 @@ async function submitOnboarding(token, payload = {}) {
 
   // Final gate on submit: the audio (voice) check must have passed or been sent for review.
   const audioStatus = receiver.audioVerification?.status;
-  if (audioStatus !== 'passed' && audioStatus !== 'manual_review') {
+  // A voice check passed at login (loginGate.genderAt) counts too.
+  if (audioStatus !== 'passed' && audioStatus !== 'manual_review' && !receiver.loginGate?.genderAt) {
     return {
       ok: false,
       message: 'Complete the audio verification step before submitting.',
@@ -391,14 +458,6 @@ async function verifyOnboardingAudio(token, audioBuffer) {
       status: 400,
     };
   }
-  if (!receiver.kyc?.videoUrl) {
-    return {
-      ok: false,
-      message: 'Record your verification video first.',
-      status: 400,
-    };
-  }
-
   if (config.onboardingVoiceBypass) {
     console.warn('[audio-verify] ONBOARDING_VOICE_BYPASS=true — voice check SKIPPED (testing only).');
     receiver.audioVerification = {
@@ -615,11 +674,11 @@ async function updateProfile(receiverId, payload = {}) {
 
   if (Array.isArray(payload.photos)) {
     const photos = normalizePhotos(payload.photos);
-    if (photos.length < 3) {
-      return {ok: false, message: 'Upload at least 3 profile photos.'};
+    if (photos.length < ONBOARD_MIN_PHOTOS) {
+      return {ok: false, message: `Upload at least ${ONBOARD_MIN_PHOTOS} profile photos.`};
     }
-    if (photos.length > 5) {
-      return {ok: false, message: 'You can upload a maximum of 5 photos.'};
+    if (photos.length > ONBOARD_MAX_PHOTOS) {
+      return {ok: false, message: `You can upload a maximum of ${ONBOARD_MAX_PHOTOS} photos.`};
     }
     receiver.photos = photos;
   }
@@ -959,6 +1018,7 @@ async function getCallerFacingIdentity(receiver) {
 
 module.exports = {
   getCallerFacingIdentity,
+  buildOwnOnboardingLink,
   publicOnboardingReceiver,
   publicReceiverAuth,
   publicReceiverAppProfile,

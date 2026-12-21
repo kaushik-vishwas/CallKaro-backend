@@ -132,9 +132,13 @@ async function completeRegistration({token, agentCode, deps = defaultDeps()}) {
     throw new RegistrationError('This agent code is no longer active.', 403, 'AGENT_CODE_INACTIVE');
   }
 
+  // Details from the sign-up form (carried in the token). Older tokens fall back to the challenge.
+  const details = payload.details || {};
+  const email = String(details.email || pending.email || '').toLowerCase();
+
   // Cheap pre-check for a clear message; the index below is the authoritative guard.
   try {
-    await deps.assertAvailable({email: pending.email, phone: challenge.phone});
+    await deps.assertAvailable({email, phone: challenge.phone});
   } catch (error) {
     if (error instanceof accountIndex.AccountConflictError) {
       throw new RegistrationError(error.message, 409, 'ACCOUNT_CONFLICT');
@@ -167,7 +171,9 @@ async function completeRegistration({token, agentCode, deps = defaultDeps()}) {
           level: 1,
           status: 'draft',
           onboardingToken: deps.newOnboardingToken(),
-          loginEmail: pending.email,
+          ...(details.name ? {name: details.name} : {}),
+          age: details.age,
+          loginEmail: email,
           passwordHash: pending.passwordHash,
           mustChangePassword: false,
           phone: challenge.phone,
@@ -177,7 +183,7 @@ async function completeRegistration({token, agentCode, deps = defaultDeps()}) {
         },
         session,
       );
-      await deps.indexAccount({role: 'receiver', refId: receiverId, email: pending.email, phone: challenge.phone}, session);
+      await deps.indexAccount({role: 'receiver', refId: receiverId, email, phone: challenge.phone}, session);
       await deps.consumeChallenge(challenge._id, session);
       return draft;
     });

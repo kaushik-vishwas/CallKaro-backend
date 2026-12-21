@@ -59,6 +59,7 @@ const config = {
   emailAppPassword: (process.env.EMAIL_APP_PASSWORD || '').replace(/\s+/g, ''),
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_local_key',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || 'rzp_test_local_secret',
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
   /** Dev-only: allow fake Expo Go signatures. Keep false with real Razorpay keys. */
   razorpayAllowTestBypass:
     String(process.env.RAZORPAY_ALLOW_TEST_BYPASS || '').toLowerCase() ===

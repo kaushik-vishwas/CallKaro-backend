@@ -46,7 +46,15 @@ const receiverSchema = new mongoose.Schema(
     // Self-registered receivers start as 'draft' with no name or age: they are
     // collected in onboarding. Agent-created records always have both.
     name: {type: String, required() { return this.status !== 'draft'; }, trim: true, default: ''},
-    age: {type: Number, min: 18, max: 80, required() { return this.status !== 'draft'; }},
+    // Age is not collected during sign-up; the agent sets it at review, so it is required only after that.
+    age: {
+      type: Number,
+      min: 18,
+      max: 80,
+      required() {
+        return !['draft', 'pending_onboarding', 'pending_review'].includes(this.status);
+      },
+    },
     gender: {
       type: String,
       enum: ['male', 'female', 'other'],
@@ -75,6 +83,8 @@ const receiverSchema = new mongoose.Schema(
     /** Verified mobile (unified auth). Optional for legacy receivers until they verify. */
     phone: {type: String, default: ''},
     phoneVerifiedAt: {type: Date, default: null},
+    /** When the receiver accepted the Terms & Conditions on the onboarding form. */
+    termsAcceptedAt: {type: Date, default: null},
     temporaryPassword: {type: String, default: ''},
     passwordHash: {type: String, default: ''},
     /** True until receiver sets their own password in the app. */

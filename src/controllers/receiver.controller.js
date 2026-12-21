@@ -10,11 +10,12 @@ async function getOnboarding(req, res) {
   try {
     const result = await receiverService.getOnboarding(req.params.token);
     if (!result.ok) return fail(res, result.message, result.status || 400);
-    return ok(
-      res,
-      {receiver: await receiverService.publicOnboardingReceiver(result.receiver)},
-      'Onboarding profile fetched',
-    );
+    const data = {receiver: await receiverService.publicOnboardingReceiver(result.receiver)};
+    // Only the signed-in receiver (the app) gets their own form link; the public link route does not.
+    if (req.auth?.receiverId) {
+      data.onboardingLink = receiverService.buildOwnOnboardingLink(result.receiver);
+    }
+    return ok(res, data, 'Onboarding profile fetched');
   } catch (error) {
     console.error('[receiver.getOnboarding]', error);
     return fail(res, 'Failed to load onboarding profile.', 500);

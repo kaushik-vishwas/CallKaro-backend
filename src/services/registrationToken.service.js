@@ -10,8 +10,11 @@ const {config} = require('../config');
 const PURPOSE = 'receiver_registration';
 const TTL_SECONDS = 30 * 60;
 
-function signRegistrationToken({challengeId, phone}) {
-  return jwt.sign({purpose: PURPOSE, challengeId: String(challengeId), phone: String(phone)}, config.jwtSecret, {
+/** `details` (name, email, age) travels in the token; nothing is stored until the account is created. */
+function signRegistrationToken({challengeId, phone, details}) {
+  const payload = {purpose: PURPOSE, challengeId: String(challengeId), phone: String(phone)};
+  if (details) payload.details = details;
+  return jwt.sign(payload, config.jwtSecret, {
     expiresIn: TTL_SECONDS,
   });
 }

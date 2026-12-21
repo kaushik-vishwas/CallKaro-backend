@@ -27,6 +27,8 @@ const orderSchema = new mongoose.Schema(
     razorpayPaymentId: {type: String, default: null},
     razorpaySignature: {type: String, default: null},
     paidAt: {type: Date, default: null},
+    /** Set once the recharge coins are credited (guards against double credit). */
+    fulfilledAt: {type: Date, default: null},
   },
   {timestamps: true},
 );

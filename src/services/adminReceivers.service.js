@@ -800,13 +800,15 @@ async function approveReceiver(id) {
       status: 400,
     };
   }
+  // Only a previously suspended account is "reactivated"; a first approval is an approval.
+  const wasSuspended = receiver.status === 'inactive';
   receiver.status = 'active';
   receiver.activatedAt = new Date();
   receiver.rejectionReason = '';
   receiver.blockedAt = null;
   addAdminNotice(receiver, 'approved', 'Your profile has been approved.');
   await receiver.save();
-  await notifyReceiverSafely(receiver.id, 'activate');
+  await notifyReceiverSafely(receiver.id, wasSuspended ? 'activate' : 'approve');
   return getReceiverDetail(receiver.id);
 }
 

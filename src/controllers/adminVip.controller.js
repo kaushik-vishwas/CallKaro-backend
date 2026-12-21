@@ -17,7 +17,7 @@ async function listVipPlans(req, res) {
 async function vipAnalytics(req, res) {
   try {
     const period = String(req.query?.period || 'monthly').toLowerCase();
-    const analytics = await adminVipService.getAnalytics(period);
+    const analytics = await adminVipService.getAnalytics(period, req.query?.rangeDays);
     return ok(res, {analytics}, 'VIP analytics fetched');
   } catch (error) {
     console.error('[admin.vipAnalytics]', error);

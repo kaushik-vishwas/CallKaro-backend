@@ -20,6 +20,48 @@ function createApp() {
       allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
     }),
   );
+  // Razorpay webhook: needs the raw body to check the signature, so it is mounted before the JSON parser.
+  app.post(
+    '/api/payments/razorpay/webhook',
+    express.raw({type: '*/*', limit: '1mb'}),
+    async (req, res) => {
+      const secret = require('./config').config.razorpayWebhookSecret;
+      if (!secret) {
+        return res.status(503).json({success: false, message: 'Webhook not configured.'});
+      }
+      const crypto = require('crypto');
+      const expected = crypto.createHmac('sha256', secret).update(req.body).digest('hex');
+      const given = String(req.get('x-razorpay-signature') || '');
+      const valid =
+        given.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+      if (!valid) {
+        return res.status(400).json({success: false, message: 'Invalid signature.'});
+      }
+      let event;
+      try {
+        event = JSON.parse(req.body.toString('utf8'));
+      } catch {
+        return res.status(400).json({success: false, message: 'Invalid JSON.'});
+      }
+      if (event?.event === 'payment.captured') {
+        const payment = event.payload?.payment?.entity;
+        if (payment?.order_id && payment?.id) {
+          try {
+            await require('./services/caller.service').handleRechargeCaptured({
+              razorpayOrderId: payment.order_id,
+              razorpayPaymentId: payment.id,
+            });
+          } catch (err) {
+            console.error('[razorpay.webhook]', err.message || err);
+            // Non-2xx makes Razorpay retry the event.
+            return res.status(500).json({success: false, message: 'Could not credit payment.'});
+          }
+        }
+      }
+      return res.status(200).json({success: true});
+    },
+  );
   app.use(express.json({limit: '2mb'}));
   app.use(morgan('dev'));
 

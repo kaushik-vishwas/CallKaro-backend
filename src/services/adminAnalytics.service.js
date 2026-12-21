@@ -337,7 +337,7 @@ async function buildActivityFeed(limit = 12) {
 }
 
 async function getOverview({rangeDays = 30} = {}) {
-  const days = clampDays(rangeDays, 30, 365);
+  const days = clampDays(rangeDays, 30, 3650);
   const since = sinceFromDays(days);
   const since1d = sinceFromDays(1);
   const since7d = sinceFromDays(7);
@@ -510,7 +510,7 @@ async function getOverview({rangeDays = 30} = {}) {
 }
 
 async function getPackages({rangeDays = 30} = {}) {
-  const days = clampDays(rangeDays, 30, 365);
+  const days = clampDays(rangeDays, 30, 3650);
   const since = sinceFromDays(days);
   const rows = await Order.aggregate([
     {
@@ -556,7 +556,7 @@ async function getPackages({rangeDays = 30} = {}) {
 
 async function getCallerRankings({limit = 10, rangeDays = 30} = {}) {
   const top = Math.min(100, Math.max(10, Number(limit) || 10));
-  const days = clampDays(rangeDays, 30, 365);
+  const days = clampDays(rangeDays, 30, 3650);
   const since = sinceFromDays(days);
 
   const [spendRows, lifetimeRows, callRows] = await Promise.all([
@@ -893,7 +893,7 @@ async function monthlySplitSeries(months = 5) {
 }
 
 async function getGrossProfit({rangeDays = 30} = {}) {
-  const days = clampDays(rangeDays, 30, 365);
+  const days = clampDays(rangeDays, 30, 3650);
   const since = sinceFromDays(days);
   const [finalSplit, monthly] = await Promise.all([
     paidFinalSplit({from: since}),
@@ -942,7 +942,7 @@ async function getGrossProfit({rangeDays = 30} = {}) {
 }
 
 async function getNetProfit({rangeDays = 30} = {}) {
-  const days = clampDays(rangeDays, 30, 365);
+  const days = clampDays(rangeDays, 30, 3650);
   const since = sinceFromDays(days);
   // Start at total talk value (paid minutes). Receiver and agent shares come out first,
   // leaving admin's final earnings, then the platform cost rates come out.

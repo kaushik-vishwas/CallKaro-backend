@@ -226,23 +226,16 @@ function getVipSnapshot(caller, now = new Date()) {
   };
 }
 
-/** Caller level ladder: 5000 recharged coins per level (Figma My Level chart). */
-const CALLER_COINS_PER_LEVEL = 5000;
-const CALLER_MAX_LEVEL = 10;
+const {getCallerLevelFromLifetime} = require('./callerLevels');
 
+/** Caller level from lifetime recharged coins (ladder in callerLevels.js). */
 function getCallerLevelSnapshot(caller) {
-  const lifetime = Math.max(0, Number(caller.lifetimeRechargedCoins || 0));
-  const rawLevel = Math.floor(lifetime / CALLER_COINS_PER_LEVEL) + 1;
-  const level = Math.min(CALLER_MAX_LEVEL, Math.max(1, rawLevel));
-  const intoLevel = lifetime % CALLER_COINS_PER_LEVEL;
-  const isMax = level >= CALLER_MAX_LEVEL;
-  const levelProgress = isMax ? 1 : intoLevel / CALLER_COINS_PER_LEVEL;
-  const coinsToNext = isMax ? 0 : CALLER_COINS_PER_LEVEL - intoLevel;
+  const snap = getCallerLevelFromLifetime(caller.lifetimeRechargedCoins);
   return {
-    level,
-    levelProgress: Math.round(levelProgress * 1000) / 1000,
-    coinsToNext,
-    lifetimeRechargedCoins: lifetime,
+    level: snap.level,
+    levelProgress: snap.levelProgress,
+    coinsToNext: snap.coinsToNext,
+    lifetimeRechargedCoins: snap.lifetimeRechargedCoins,
   };
 }
 
@@ -1017,78 +1010,7 @@ async function verifyRechargePayment(userId, payload) {
     return fulfillVipFromOrder(userId, order);
   }
 
-  const caller = await findUserById(userId);
-  if (!caller) {
-    return {ok: false, message: 'Caller not found.'};
-  }
-
-  // Subscribers get a bonus on every recharge (plan % of the recharged coins).
-  const subscribed = Boolean(
-    caller.vipExpiresAt && new Date(caller.vipExpiresAt).getTime() > Date.now(),
-  );
-  const bonusPct = subscribed
-    ? require('./vipPlans.service').getVipRechargeBonusPercent(caller.vipPlan)
-    : 0;
-  const bonusCoins = Math.floor((Number(order.coins) || 0) * bonusPct / 100);
-  order.bonusCoins = bonusCoins;
-  await order.save();
-
-  const totalCoinsAdded = Number(order.coins || 0) + bonusCoins;
-  caller.coins = (caller.coins || 0) + totalCoinsAdded;
-  caller.lifetimeRechargedCoins =
-    Math.max(0, Number(caller.lifetimeRechargedCoins || 0)) +
-    Math.max(0, Number(order.coins || 0));
-  await caller.save();
-
-  // Recharge reward campaigns: enroll when this successful recharge qualifies.
-  // Never blocks the payment response.
-  try {
-    await require('./rewardCampaign.service').onQualifyingRecharge({
-      callerId: userId,
-      amountInr: Number(order.amount || 0),
-      orderId: razorpayOrderId,
-    });
-  } catch (err) {
-    console.error('[campaign.enroll]', err.message || err);
-  }
-
-  const notificationService = require('./notification.service');
-  notificationService
-    .createForCaller({
-      callerId: userId,
-      type: 'recharge_success',
-      title: 'Recharge successful',
-      body: bonusCoins > 0
-        ? `${order.coins.toLocaleString('en-IN')} coins + ${bonusCoins.toLocaleString('en-IN')} subscriber bonus added to your wallet.`
-        : `${order.coins.toLocaleString('en-IN')} coins added to your wallet.`,
-      data: {
-        orderId: razorpayOrderId,
-        coinsAdded: totalCoinsAdded,
-        coins: walletTotal(caller),
-        level: getCallerLevelSnapshot(caller).level,
-      },
-      pushKey: `order:${razorpayOrderId}`,
-    })
-    .catch(() => undefined);
-
-  const levelSnap = getCallerLevelSnapshot(caller);
-  return {
-    ok: true,
-    data: {
-      orderId: razorpayOrderId,
-      paymentId: razorpayPaymentId,
-      purpose: 'recharge',
-      coinsAdded: totalCoinsAdded,
-      baseCoinsAdded: Number(order.coins || 0),
-      bonusCoinsAdded: bonusCoins,
-      coins: walletTotal(caller),
-      level: levelSnap.level,
-      levelProgress: levelSnap.levelProgress,
-      coinsToNextLevel: levelSnap.coinsToNext,
-      lifetimeRechargedCoins: levelSnap.lifetimeRechargedCoins,
-      message: 'Payment verified successfully',
-    },
-  };
+  return fulfillRechargeOrder(userId, order, razorpayOrderId, razorpayPaymentId);
 }
 
 async function verifyVipPayment(userId, payload) {
@@ -1256,6 +1178,7 @@ async function getDiscoverReceiverCard(callerId, receiverId) {
 }
 
 module.exports = {
+  handleRechargeCaptured,
   publicUser,
   findUserByEmail,
   findUserById,
@@ -1283,3 +1206,133 @@ module.exports = {
   getMilestonesStatus,
   claimTalkMilestone,
 };
+
+/**
+ * Credits a recharge order exactly once. The claim on fulfilledAt stops a webhook and a
+ * client verify from both crediting the same order.
+ */
+async function fulfillRechargeOrder(userId, order, razorpayOrderId, razorpayPaymentId) {
+  const claim = await Order.updateOne(
+    {id: order.id, fulfilledAt: null},
+    {$set: {fulfilledAt: new Date()}},
+  );
+  if (!claim.modifiedCount) {
+    const current = await findUserById(userId);
+    return {
+      ok: true,
+      data: {
+        orderId: razorpayOrderId,
+        paymentId: razorpayPaymentId,
+        purpose: 'recharge',
+        coinsAdded: 0,
+        coins: walletTotal(current || {}),
+        message: 'Payment already verified.',
+      },
+    };
+  }
+  const caller = await findUserById(userId);
+  if (!caller) {
+    return {ok: false, message: 'Caller not found.'};
+  }
+
+  // Subscribers get a bonus on every recharge (plan % of the recharged coins).
+  const subscribed = Boolean(
+    caller.vipExpiresAt && new Date(caller.vipExpiresAt).getTime() > Date.now(),
+  );
+  const bonusPct = subscribed
+    ? require('./vipPlans.service').getVipRechargeBonusPercent(caller.vipPlan)
+    : 0;
+  const bonusCoins = Math.floor((Number(order.coins) || 0) * bonusPct / 100);
+  order.bonusCoins = bonusCoins;
+  await order.save();
+
+  const totalCoinsAdded = Number(order.coins || 0) + bonusCoins;
+  caller.coins = (caller.coins || 0) + totalCoinsAdded;
+  const levelBefore = getCallerLevelFromLifetime(caller.lifetimeRechargedCoins).level;
+  caller.lifetimeRechargedCoins =
+    Math.max(0, Number(caller.lifetimeRechargedCoins || 0)) +
+    Math.max(0, Number(order.coins || 0));
+  await caller.save();
+
+  // Tell the caller when this recharge moves them up a level (highest level if it jumped several).
+  const levelAfter = getCallerLevelFromLifetime(caller.lifetimeRechargedCoins).level;
+  if (levelAfter > levelBefore) {
+    require('./notification.service')
+      .createForCaller({
+        callerId: userId,
+        type: 'level_up',
+        title: `Level ${levelAfter} unlocked!`,
+        body: `Congratulations — you reached Level ${levelAfter}. Keep recharging to go higher.`,
+        data: {level: levelAfter},
+      })
+      .catch(() => undefined);
+  }
+
+  // Recharge reward campaigns: enroll when this successful recharge qualifies.
+  // Never blocks the payment response.
+  try {
+    await require('./rewardCampaign.service').onQualifyingRecharge({
+      callerId: userId,
+      amountInr: Number(order.amount || 0),
+      orderId: razorpayOrderId,
+    });
+  } catch (err) {
+    console.error('[campaign.enroll]', err.message || err);
+  }
+
+  const notificationService = require('./notification.service');
+  notificationService
+    .createForCaller({
+      callerId: userId,
+      type: 'recharge_success',
+      title: 'Recharge successful',
+      body: bonusCoins > 0
+        ? `${order.coins.toLocaleString('en-IN')} coins + ${bonusCoins.toLocaleString('en-IN')} subscriber bonus added to your wallet.`
+        : `${order.coins.toLocaleString('en-IN')} coins added to your wallet.`,
+      data: {
+        orderId: razorpayOrderId,
+        coinsAdded: totalCoinsAdded,
+        coins: walletTotal(caller),
+        level: getCallerLevelSnapshot(caller).level,
+      },
+      pushKey: `order:${razorpayOrderId}`,
+    })
+    .catch(() => undefined);
+
+  const levelSnap = getCallerLevelSnapshot(caller);
+  return {
+    ok: true,
+    data: {
+      orderId: razorpayOrderId,
+      paymentId: razorpayPaymentId,
+      purpose: 'recharge',
+      coinsAdded: totalCoinsAdded,
+      baseCoinsAdded: Number(order.coins || 0),
+      bonusCoinsAdded: bonusCoins,
+      coins: walletTotal(caller),
+      level: levelSnap.level,
+      levelProgress: levelSnap.levelProgress,
+      coinsToNextLevel: levelSnap.coinsToNext,
+      lifetimeRechargedCoins: levelSnap.lifetimeRechargedCoins,
+      message: 'Payment verified successfully',
+    },
+  };
+}
+
+
+/** Razorpay payment.captured for a recharge order: marks it paid and credits it (idempotent). */
+async function handleRechargeCaptured({razorpayOrderId, razorpayPaymentId}) {
+  const order = await Order.findOne({id: razorpayOrderId});
+  if (!order || order.purpose !== 'recharge') {
+    return {ok: true, skipped: true};
+  }
+  // Already paid: a client verify (or an older payment) owns the credit; never credit twice.
+  if (order.status === 'paid') {
+    return {ok: true, skipped: true};
+  }
+  order.status = 'paid';
+  order.razorpayPaymentId = razorpayPaymentId;
+  order.paidAt = new Date();
+  await order.save();
+  return fulfillRechargeOrder(order.userId, order, razorpayOrderId, razorpayPaymentId);
+}

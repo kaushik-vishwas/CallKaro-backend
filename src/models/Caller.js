@@ -62,7 +62,7 @@ const callerSchema = new mongoose.Schema(
 
     /**
      * Lifetime coins credited via wallet recharge (not welcome/check-in/VIP bonus).
-     * Caller level = floor(lifetimeRechargedCoins / 5000) + 1 (max 10).
+     * Caller level from the ladder in services/callerLevels.js (max 15).
      */
     lifetimeRechargedCoins: {type: Number, default: 0},
     /** Caller opt-out for the daily connection push notifications. */
@@ -78,6 +78,7 @@ const callerSchema = new mongoose.Schema(
       walletRecharge: {type: Boolean, default: true},
       vipSubscription: {type: Boolean, default: true},
       promotions: {type: Boolean, default: true},
+      levelUpdates: {type: Boolean, default: true},
     },
 
     /** Admin moderation — blocked callers cannot login or chat. */

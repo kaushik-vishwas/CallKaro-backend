@@ -93,8 +93,51 @@ async function buildChart(period = 'monthly') {
   const now = new Date();
   let buckets = [];
   let matchStart;
+  const DAY = 24 * 60 * 60 * 1000;
+  const startOfDay = d => {
+    const x = new Date(d);
+    x.setHours(0, 0, 0, 0);
+    return x;
+  };
+  /** `count` consecutive 7-day buckets, the last one ending today. */
+  const weeklyBuckets = count => {
+    const out = [];
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const start = startOfDay(now);
+      start.setDate(now.getDate() - i * 7);
+      const end = new Date(start);
+      end.setDate(start.getDate() + 6);
+      end.setHours(23, 59, 59, 999);
+      out.push({key: `W${count - i}`, label: `W${count - i}`, start, end});
+    }
+    return out;
+  };
 
-  if (period === 'weekly') {
+  if (period === 'daily') {
+    matchStart = startOfDay(now);
+    buckets = [
+      {key: 'today', label: 'Today', start: matchStart, end: new Date(matchStart.getTime() + DAY - 1)},
+    ];
+  } else if (period === 'last30') {
+    buckets = weeklyBuckets(5);
+    matchStart = buckets[0].start;
+  } else if (period === 'last90') {
+    buckets = weeklyBuckets(13);
+    matchStart = buckets[0].start;
+  } else if (period === 'overall') {
+    const monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    for (let i = 11; i >= 0; i -= 1) {
+      const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0, 23, 59, 59, 999);
+      buckets.push({
+        key: `${start.getFullYear()}-${start.getMonth() + 1}`,
+        label: `${monthShort[start.getMonth()]} ${String(start.getFullYear()).slice(2)}`,
+        start,
+        end,
+      });
+    }
+    matchStart = buckets[0].start;
+  } else if (period === 'weekly') {
     matchStart = new Date(now);
     matchStart.setDate(now.getDate() - 6);
     matchStart.setHours(0, 0, 0, 0);
@@ -209,9 +252,53 @@ async function buildChart(period = 'monthly') {
   });
 }
 
-async function getAnalytics(period = 'monthly') {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+/** Start of the subscriber window: Today = IST day start, Overall (3650+ days) = all time. */
+function subscriberWindowStart(rangeDays, now = new Date()) {
+  const days = Number(rangeDays);
+  if (!Number.isFinite(days) || days >= 3650) return new Date(0);
+  if (days <= 1) {
+    const shifted = now.getTime() + IST_OFFSET_MS;
+    return new Date(shifted - (shifted % DAY_MS) - IST_OFFSET_MS);
+  }
+  return new Date(now.getTime() - days * DAY_MS);
+}
+
+/**
+ * Weekly and monthly VIP users. "Active" counts callers whose current plan is that plan and
+ * who are still in their VIP window; a weekly-to-monthly extension changes the plan, so the
+ * weekly count drops and the monthly count rises. "New" counts paid VIP orders in the window.
+ */
+async function getSubscriberStats(rangeDays, now = new Date()) {
+  const since = subscriberWindowStart(rangeDays, now);
+  const [weeklyActive, monthlyActive, newRows] = await Promise.all([
+    Caller.countDocuments({...activeVipFilter(now), vipPlan: 'weekly'}),
+    Caller.countDocuments({...activeVipFilter(now), vipPlan: 'monthly'}),
+    Order.aggregate([
+      {
+        $match: realPaidOrderFilter({
+          purpose: 'vip',
+          planId: {$in: ['weekly', 'monthly']},
+          createdAt: {$gte: since},
+        }),
+      },
+      {$group: {_id: '$planId', count: {$sum: 1}}},
+    ]),
+  ]);
+  const newCount = id => newRows.find(row => row._id === id)?.count || 0;
+  return {
+    weeklyActive,
+    monthlyActive,
+    weeklyNew: newCount('weekly'),
+    monthlyNew: newCount('monthly'),
+  };
+}
+
+async function getAnalytics(period = 'monthly', rangeDays = 30) {
   const now = new Date();
-  const [revenueAgg, activeVipUsers, chart, topUsers] = await Promise.all([
+  const [revenueAgg, activeVipUsers, chart, topUsers, subscribers] = await Promise.all([
     Order.aggregate([
       {$match: realPaidOrderFilter({purpose: 'vip'})},
       {
@@ -224,6 +311,7 @@ async function getAnalytics(period = 'monthly') {
     Caller.countDocuments(activeVipFilter(now)),
     buildChart(period),
     listTopUsers(8),
+    getSubscriberStats(rangeDays, now),
   ]);
 
   const revenue = revenueAgg[0]?.revenue || 0;
@@ -231,6 +319,7 @@ async function getAnalytics(period = 'monthly') {
     revenue,
     revenueLabel: formatInrCompact(revenue),
     activeVipUsers,
+    subscribers,
     chart,
     topUsers,
   };
