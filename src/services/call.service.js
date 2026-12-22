@@ -234,29 +234,64 @@ async function attachCallerBalance(callDoc) {
 // [call-diag] Temporary: identifies this process so logs from several instances can be told apart.
 const DIAG_INSTANCE_ID = `pid${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
+// [call-diag] Temporary: record what the server sent for the accept events, and how many
+// caller sockets acknowledged receipt. Writes are fire-and-forget and never affect the call.
+function recordAcceptDelivery(callId, key, value) {
+  Call.updateOne({id: callId}, {$set: {[`acceptDelivery.${key}`]: value}}).catch(() => undefined);
+}
+
+function recordAcceptAck(callId, key, replies, err) {
+  Call.updateOne(
+    {id: callId},
+    {
+      $set: {
+        [`acceptDelivery.${key}.ackCount`]: Array.isArray(replies) ? replies.length : 0,
+        [`acceptDelivery.${key}.ackErr`]: err ? String(err.message || 'timeout') : null,
+      },
+    },
+  ).catch(() => undefined);
+}
+
 function emitToParticipants(call, event, extra = {}, receiverExtra = {}) {
   const io = getIo();
   if (!io || !call) {
     return;
   }
-  if (event === 'call:accepted' || event === 'call:connected') {
-    const callerRoom = `caller:${call.callerId}`;
-    const receiverRoom = `receiver:${call.receiverId}`;
+  const diagKey =
+    event === 'call:accepted' ? 'accepted' : event === 'call:connected' ? 'connected' : null;
+  const callerRoom = `caller:${call.callerId}`;
+  const callerEmit = (payload) => {
+    if (!diagKey) {
+      io.to(callerRoom).emit(event, payload);
+      return;
+    }
+    const size = io.sockets.adapter.rooms.get(callerRoom)?.size ?? 0;
     console.log(
-      `[call-diag] ${event} callId=${call.id} instance=${DIAG_INSTANCE_ID} ` +
-        `room=${callerRoom} size=${io.sockets.adapter.rooms.get(callerRoom)?.size ?? 0} ` +
-        `receiverRoom=${receiverRoom} receiverSize=${io.sockets.adapter.rooms.get(receiverRoom)?.size ?? 0}`,
+      `[call-diag] ${event} callId=${call.id} instance=${DIAG_INSTANCE_ID} room=${callerRoom} size=${size}`,
     );
-  }
+    recordAcceptDelivery(call.id, diagKey, {
+      room: callerRoom,
+      size,
+      instance: DIAG_INSTANCE_ID,
+      at: new Date(),
+      ackCount: null,
+    });
+    // Old app builds never call the ack, so the callback just reports 0 after the timeout.
+    io.to(callerRoom)
+      .timeout(4000)
+      .emit(event, payload, (err, replies) => {
+        recordAcceptAck(call.id, diagKey, replies, err);
+      });
+  };
   publicCallHydrated(call)
     .then(hydrated => {
       const payload = {...hydrated, ...extra};
-      io.to(`caller:${call.callerId}`).emit(event, payload);
+      callerEmit(payload);
       io.to(`receiver:${call.receiverId}`).emit(event, {...payload, ...receiverExtra});
     })
     .catch(() => {
       const payload = {...publicCall(call), ...extra};
-      io.to(`caller:${call.callerId}`).emit(event, payload);
+      callerEmit(payload);
       io.to(`receiver:${call.receiverId}`).emit(event, {...payload, ...receiverExtra});
     });
 }
