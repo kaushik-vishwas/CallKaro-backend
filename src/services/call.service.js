@@ -231,10 +231,22 @@ async function attachCallerBalance(callDoc) {
   return payload;
 }
 
+// [call-diag] Temporary: identifies this process so logs from several instances can be told apart.
+const DIAG_INSTANCE_ID = `pid${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+
 function emitToParticipants(call, event, extra = {}, receiverExtra = {}) {
   const io = getIo();
   if (!io || !call) {
     return;
+  }
+  if (event === 'call:accepted' || event === 'call:connected') {
+    const callerRoom = `caller:${call.callerId}`;
+    const receiverRoom = `receiver:${call.receiverId}`;
+    console.log(
+      `[call-diag] ${event} callId=${call.id} instance=${DIAG_INSTANCE_ID} ` +
+        `room=${callerRoom} size=${io.sockets.adapter.rooms.get(callerRoom)?.size ?? 0} ` +
+        `receiverRoom=${receiverRoom} receiverSize=${io.sockets.adapter.rooms.get(receiverRoom)?.size ?? 0}`,
+    );
   }
   publicCallHydrated(call)
     .then(hydrated => {

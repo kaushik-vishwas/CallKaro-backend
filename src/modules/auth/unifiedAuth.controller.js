@@ -396,6 +396,11 @@ async function phoneLoginVerify(req, res) {
       if (caller.deletedAt) return fail(res, 'This account has been deleted.', 403);
       if (caller.isBlocked) return fail(res, 'Your account has been blocked. Contact support.', 403);
       if (caller.isSuspended) return fail(res, 'Your account has been suspended. Contact support.', 403);
+      // Callers get a system-generated name (receivers keep their own name).
+      if (!String(caller.name || '').trim()) {
+        caller.name = `caller_${String(caller.id).slice(0, 8)}`;
+        await caller.save();
+      }
       await phoneOtp.consume(challenge._id);
       const token = await issueSessionToken(caller, {role: 'caller'});
       return ok(res, {token, accessToken: token, user: callerService.publicUser(caller), role: 'caller'}, 'Login successful');
