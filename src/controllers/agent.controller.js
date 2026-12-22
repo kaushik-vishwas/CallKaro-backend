@@ -79,12 +79,11 @@ async function updatePassword(_req, res) {
 
 async function createReceiver(req, res) {
   try {
-    const {name, age, gender, level, asDraft} = req.body || {};
+    const {name, dateOfBirth, gender, asDraft} = req.body || {};
     const result = await agentService.createReceiver(req.auth.agentId, {
       name,
-      age,
+      dateOfBirth,
       gender,
-      level,
       asDraft: Boolean(asDraft),
     });
     if (!result.ok) return fail(res, result.message, 400);
@@ -193,7 +192,11 @@ async function listCredentials(req, res) {
 
 async function approveReceiver(req, res) {
   try {
-    const result = await agentService.approveByAgent(req.auth.agentId, req.params.id);
+    const result = await agentService.approveByAgent(
+      req.auth.agentId,
+      req.params.id,
+      req.body?.level,
+    );
     if (!result.ok) return fail(res, result.message, result.status || 400);
     return ok(
       res,

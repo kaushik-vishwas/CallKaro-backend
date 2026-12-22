@@ -224,7 +224,15 @@ async function updatePassword(agentId, currentPassword, newPassword) {
   return {ok: true, agent};
 }
 
-async function createReceiver(agentId, {name, age, gender, level, asDraft = false}) {
+/** Full years between a date of birth and today (UTC). */
+function ageFromDateOfBirth(dob, now = new Date()) {
+  let age = now.getUTCFullYear() - dob.getUTCFullYear();
+  const monthDiff = now.getUTCMonth() - dob.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < dob.getUTCDate())) age -= 1;
+  return age;
+}
+
+async function createReceiver(agentId, {name, dateOfBirth, gender, asDraft = false}) {
   // Enforce the admin-set "Number of Profiles" cap (rejected don't count).
   const owner = await findAgentById(agentId);
   if (owner?.profileLimit) {
@@ -240,20 +248,24 @@ async function createReceiver(agentId, {name, age, gender, level, asDraft = fals
     }
   }
 
-  const ageNum = Number(age);
-  const levelNum = Number(level);
-
   if (!name || !String(name).trim()) {
     return {ok: false, message: 'Receiver name is required.'};
   }
-  if (!Number.isFinite(ageNum) || ageNum < 18 || ageNum > 80) {
+  // Date of birth: YYYY-MM-DD, must give an age of 18 to 80.
+  const dobText = String(dateOfBirth || '');
+  const dobMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobText);
+  const dob = dobMatch
+    ? new Date(Date.UTC(Number(dobMatch[1]), Number(dobMatch[2]) - 1, Number(dobMatch[3])))
+    : null;
+  if (!dob || Number.isNaN(dob.getTime()) || dob.toISOString().slice(0, 10) !== dobText) {
+    return {ok: false, message: 'Enter a valid date of birth.'};
+  }
+  const ageNum = ageFromDateOfBirth(dob);
+  if (ageNum < 18 || ageNum > 80) {
     return {ok: false, message: 'Age must be between 18 and 80.'};
   }
   if (!['male', 'female', 'other'].includes(gender)) {
     return {ok: false, message: 'Gender must be male, female, or other.'};
-  }
-  if (![1, 2, 3].includes(levelNum)) {
-    return {ok: false, message: 'Level must be 1, 2, or 3.'};
   }
 
   const id = `RCV-${uuidv4().slice(0, 8).toUpperCase()}`;
@@ -267,8 +279,8 @@ async function createReceiver(agentId, {name, age, gender, level, asDraft = fals
     agentId,
     name: String(name).trim(),
     age: ageNum,
+    dateOfBirth: dob,
     gender,
-    level: levelNum,
     status: asDraft ? 'draft' : 'pending_onboarding',
     onboardingToken,
     loginEmail,
@@ -600,7 +612,7 @@ async function submitForReview(agentId, receiverId, payload = {}) {
 }
 
 /** Agent approves a receiver they added. Admin approval is the next step. */
-async function approveByAgent(agentId, receiverId) {
+async function approveByAgent(agentId, receiverId, level) {
   const receiver = await getReceiverForAgent(agentId, receiverId);
   if (!receiver) return {ok: false, message: 'Receiver not found.', status: 404};
   if (receiver.status === 'agent_approved') return {ok: true, receiver};
@@ -611,6 +623,12 @@ async function approveByAgent(agentId, receiverId) {
       status: 400,
     };
   }
+  // The agent must choose the level before approving (no default).
+  const levelNum = Number(level);
+  if (![1, 2, 3].includes(levelNum)) {
+    return {ok: false, message: 'Level must be 1, 2, or 3 before approving.', status: 400};
+  }
+  receiver.level = levelNum;
   receiver.status = 'agent_approved';
   receiver.agentApprovedAt = new Date();
   receiver.rejectionReason = '';

@@ -55,6 +55,8 @@ const receiverSchema = new mongoose.Schema(
         return !['draft', 'pending_onboarding', 'pending_review'].includes(this.status);
       },
     },
+    /** Set by the agent at creation; age is derived from it. */
+    dateOfBirth: {type: Date, default: null},
     gender: {
       type: String,
       enum: ['male', 'female', 'other'],

@@ -790,18 +790,16 @@ async function approveReceiver(id) {
   if (receiver.status === 'active') {
     return getReceiverDetail(receiver.id);
   }
-  if (receiver.status === 'pending_review') {
-    return {ok: false, message: 'Waiting for agent approval first.', status: 400};
-  }
-  if (!['agent_approved', 'pending_onboarding', 'inactive', 'rejected', 'draft'].includes(receiver.status)) {
+  // Admin can only approve after the agent has approved (and set the level).
+  // A suspended account (inactive) can still be reactivated by admin.
+  const wasSuspended = receiver.status === 'inactive';
+  if (!['agent_approved', 'inactive'].includes(receiver.status)) {
     return {
       ok: false,
-      message: 'Receiver cannot be approved from this status.',
+      message: 'Waiting for agent approval first.',
       status: 400,
     };
   }
-  // Only a previously suspended account is "reactivated"; a first approval is an approval.
-  const wasSuspended = receiver.status === 'inactive';
   receiver.status = 'active';
   receiver.activatedAt = new Date();
   receiver.rejectionReason = '';
