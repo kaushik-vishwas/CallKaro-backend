@@ -18,6 +18,7 @@ router.get(
 router.get('/profile', receiverAuthRequired, receiverController.getProfile);
 router.patch('/profile', receiverAuthRequired, receiverController.updateProfile);
 router.patch('/online', receiverAuthRequired, requireActiveReceiver, receiverController.setOnline);
+router.post('/presence/ping', receiverAuthRequired, requireActiveReceiver, receiverController.presencePing);
 router.post('/logout', receiverAuthRequired, receiverController.logout);
 router.post('/push/devices', receiverAuthRequired, pushController.registerReceiverDevice);
 router.post('/push/devices/unregister', receiverAuthRequired, pushController.unregisterReceiverDevice);

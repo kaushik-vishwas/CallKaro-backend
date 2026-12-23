@@ -198,7 +198,7 @@ async function registerDevice(callerId, {token, platform} = {}) {
   return {deviceId: row.id, active: row.active};
 }
 
-async function registerReceiverDevice(receiverId, {token, platform} = {}) {
+async function registerReceiverDevice(receiverId, {token, platform, nativeCallAlerts} = {}) {
   const value = String(token || "").trim();
   if (!TOKEN_PATTERN.test(value)) {
     throw httpError("Invalid push token.", 400);
@@ -207,7 +207,7 @@ async function registerReceiverDevice(receiverId, {token, platform} = {}) {
   const row = await PushDeviceToken.findOneAndUpdate(
     {token: value},
     {
-      $set: {ownerType: "receiver", receiverId, platform: safePlatform, active: true, lastSeenAt: new Date(), failureCount: 0, lastError: ""},
+      $set: {ownerType: "receiver", receiverId, platform: safePlatform, active: true, nativeCallAlerts: nativeCallAlerts === true, lastSeenAt: new Date(), failureCount: 0, lastError: ""},
       $unset: {callerId: ""},
       $setOnInsert: {id: crypto.randomUUID()},
     },
@@ -1456,6 +1456,41 @@ async function enqueueReceiverPush({receiverId, type, title, body = '', data = {
 }
 
 /**
+ * Data-only push (no title/body) at high priority. The receiver app's native messaging service
+ * shows the full-screen incoming call from it. With a notification payload Android would show a
+ * plain tray notification and skip that service. Returns how many devices accepted it.
+ */
+async function sendDataOnlyPush(tokens, data, {ttl} = {}) {
+  const messages = tokens.map(device => ({
+    to: device.token,
+    data: Object.fromEntries(
+      Object.entries(data).map(([key, value]) => [key, value == null ? '' : String(value)]),
+    ),
+    priority: 'high',
+    ...(ttl ? {ttl} : {}),
+  }));
+  let sent = 0;
+  for (let i = 0; i < messages.length; i += BATCH) {
+    const tickets = await expoPost(EXPO_SEND_URL, messages.slice(i, i + BATCH));
+    tickets.forEach((ticket, offset) => {
+      const token = tokens[i + offset].token;
+      if (ticket.status === 'ok') {
+        sent += 1;
+        return;
+      }
+      const reason = ticket.details?.error || ticket.message || 'send_error';
+      PushDeviceToken.updateOne(
+        {token},
+        reason === 'DeviceNotRegistered'
+          ? {$set: {active: false, lastError: reason}}
+          : {$inc: {failureCount: 1}, $set: {lastError: reason}},
+      ).catch(() => undefined);
+    });
+  }
+  return sent;
+}
+
+/**
  * Sends an incoming-call push right away, once per call. Skipped when the call is no longer
  * ringing, the receiver's app is open (the socket rings it), or either side is blocked.
  */
@@ -1482,25 +1517,37 @@ async function sendIncomingCallPush(callId) {
   if (!tokens.length) return {sent: 0, reason: 'no_active_device'};
 
   const callerName = caller?.name || 'A caller';
-  const {outcomes} = await sendCallerEventPushes([
-    {
-      row: {id: `incoming:${call.receiverId}:${callId}`, type: 'incoming_call'},
-      title: 'Incoming video call',
-      body: `${callerName} is calling you`,
-      data: {
-        type: 'incoming_call',
-        callId: String(callId),
-        callerId: call.callerId,
-        callerName,
-        avatarUrl: caller?.avatarUrl || '',
-      },
-      notificationId: null,
-      tokens,
-      channelId: INCOMING_CALL_CHANNEL_ID,
-      ttl: INCOMING_CALL_TTL_SECONDS,
-    },
+  const callData = {
+    type: 'incoming_call',
+    callId: String(callId),
+    callerId: call.callerId,
+    callerName,
+    avatarUrl: caller?.avatarUrl || '',
+  };
+  // Builds with the native full-screen service get the data-only push. Older builds keep the
+  // notification push they already handle, so they do not go silent.
+  const nativeTokens = tokens.filter(device => device.nativeCallAlerts === true);
+  const legacyTokens = tokens.filter(device => device.nativeCallAlerts !== true);
+  const [nativeSent, legacySent] = await Promise.all([
+    nativeTokens.length
+      ? sendDataOnlyPush(nativeTokens, callData, {ttl: INCOMING_CALL_TTL_SECONDS})
+      : 0,
+    legacyTokens.length
+      ? sendCallerEventPushes([
+          {
+            row: {id: `incoming:${call.receiverId}:${callId}`, type: 'incoming_call'},
+            title: 'Incoming video call',
+            body: `${callerName} is calling you`,
+            data: callData,
+            notificationId: null,
+            tokens: legacyTokens,
+            channelId: INCOMING_CALL_CHANNEL_ID,
+            ttl: INCOMING_CALL_TTL_SECONDS,
+          },
+        ]).then(({outcomes}) => outcomes.get(0)?.ok || 0)
+      : 0,
   ]);
-  return {sent: outcomes.get(0)?.ok || 0};
+  return {sent: nativeSent + legacySent};
 }
 
 /** Evaluates a queued receiver row at send time. Mirrors the caller rules. */

@@ -85,6 +85,12 @@ router.get(
 );
 
 router.get(
+  '/dashboard/idle-callers',
+  adminAuthRequired,
+  adminDashboardController.getIdleCallers,
+);
+
+router.get(
   '/admin-earnings',
   adminAuthRequired,
   adminDashboardController.getAdminEarnings,

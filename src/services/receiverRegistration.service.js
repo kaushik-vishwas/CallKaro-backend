@@ -173,6 +173,7 @@ async function completeRegistration({token, agentCode, deps = defaultDeps()}) {
           onboardingToken: deps.newOnboardingToken(),
           ...(details.name ? {name: details.name} : {}),
           age: details.age,
+          ...(details.dateOfBirth ? {dateOfBirth: new Date(`${details.dateOfBirth}T00:00:00Z`)} : {}),
           loginEmail: email,
           passwordHash: pending.passwordHash,
           mustChangePassword: false,

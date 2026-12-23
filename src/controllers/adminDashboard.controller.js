@@ -40,6 +40,21 @@ async function getIdleReceivers(req, res) {
     return fail(res, 'Failed to fetch idle receivers.', 500);
   }
 }
+
+async function getIdleCallers(req, res) {
+  try {
+    const q = req.query || {};
+    const data = await adminDashboardService.getIdleCallers({
+      days: q.days || q.rangeDays || 7,
+      page: q.page || 1,
+      limit: q.limit || 10,
+    });
+    return ok(res, data, 'Idle callers fetched');
+  } catch (error) {
+    console.error('[admin.getIdleCallers]', error);
+    return fail(res, 'Failed to fetch idle callers.', 500);
+  }
+}
 async function getAdminEarnings(req, res) {
   try {
     const days = Number(req.query?.days) || 7;
@@ -66,4 +81,5 @@ module.exports = {
   getFinancialSummary,
   getDashboard,
   getIdleReceivers,
+  getIdleCallers,
 };

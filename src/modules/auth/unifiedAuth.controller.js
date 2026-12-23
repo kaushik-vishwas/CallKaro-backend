@@ -10,6 +10,8 @@
  * Existing /api/caller/* and /api/receiver/* login and onboarding are untouched.
  */
 const crypto = require('crypto');
+const {generateCallerName} = require('../../utils/callerName');
+const {parseDateOfBirth} = require('../../utils/dateOfBirth');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const {config} = require('../../config');
@@ -132,19 +134,21 @@ async function registerVerify(req, res) {
     const mobile = policy.normalizeIndianMobile(phone);
     if (!mobile) return fail(res, 'Enter a valid 10-digit mobile number.');
 
-    // Sign-up details (receiver: name, email, age) are checked here and saved only when the account is created.
-    const hasDetails = Boolean(req.body?.name || req.body?.email || req.body?.age);
+    // Sign-up details (receiver: name, email, date of birth) are checked here and saved only when the account is created.
+    const hasDetails = Boolean(req.body?.name || req.body?.email || req.body?.dateOfBirth);
     const details = {
       name: String(req.body?.name || '').trim(),
       email: String(req.body?.email || '').trim().toLowerCase(),
-      age: Number(req.body?.age),
+      age: null,
+      dateOfBirth: null,
     };
     if (hasDetails) {
       if (details.name.length < 2) return fail(res, 'Enter your full name.', 400);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email)) return fail(res, 'Enter a valid email address.', 400);
-      if (!Number.isInteger(details.age) || details.age < 18 || details.age > 80) {
-        return fail(res, 'Enter your age (18 to 80).', 400);
-      }
+      const dob = parseDateOfBirth(req.body?.dateOfBirth);
+      if (!dob.ok) return fail(res, dob.message, 400);
+      details.age = dob.age;
+      details.dateOfBirth = dob.dateOfBirth;
     }
 
     const challenge = await phoneOtp.verify({mobile, purpose: 'register', code: otp});
@@ -160,7 +164,7 @@ async function registerVerify(req, res) {
       const caller = await Caller.create({
         id,
         email: placeholderEmail,
-        name: `caller_${id.slice(0, 8)}`,
+        name: generateCallerName(),
         phone: mobile,
         phoneVerifiedAt: new Date(),
         gender: 'male',
@@ -186,12 +190,12 @@ async function registerVerify(req, res) {
 
     if (pending.gender === 'female') {
       // Phase 1 stops here: the receiver record needs an agent code (Phase 2).
-      if (!hasDetails) return fail(res, 'Enter your name, email and age to continue.', 400);
+      if (!hasDetails) return fail(res, 'Enter your name, email and date of birth to continue.', 400);
       await accountIndex.assertAvailable({email: details.email, phone: mobile});
       const token = registrationToken.signRegistrationToken({
         challengeId: challenge._id,
         phone: mobile,
-        details: {name: details.name, email: details.email, age: details.age},
+        details: {name: details.name, email: details.email, age: details.age, dateOfBirth: details.dateOfBirth},
       });
       return ok(res, {
         role: 'receiver',
@@ -398,7 +402,7 @@ async function phoneLoginVerify(req, res) {
       if (caller.isSuspended) return fail(res, 'Your account has been suspended. Contact support.', 403);
       // Callers get a system-generated name (receivers keep their own name).
       if (!String(caller.name || '').trim()) {
-        caller.name = `caller_${String(caller.id).slice(0, 8)}`;
+        caller.name = generateCallerName();
         await caller.save();
       }
       await phoneOtp.consume(challenge._id);

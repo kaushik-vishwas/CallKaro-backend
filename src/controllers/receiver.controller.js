@@ -187,6 +187,17 @@ async function updateProfile(req, res) {
   }
 }
 
+/** POST /receiver/presence/ping — keeps an online receiver marked online. */
+async function presencePing(req, res) {
+  try {
+    const result = await receiverService.recordPresencePing(req.auth.receiverId);
+    return ok(res, result, 'Presence recorded');
+  } catch (error) {
+    console.error('[receiver.presencePing]', error);
+    return fail(res, 'Failed to record presence.', 500);
+  }
+}
+
 async function setOnline(req, res) {
   try {
     const {isOnline} = req.body || {};
@@ -575,6 +586,7 @@ module.exports = {
   getProfile,
   updateProfile,
   setOnline,
+  presencePing,
   logout,
   updatePassword,
   getNotificationPreferences,

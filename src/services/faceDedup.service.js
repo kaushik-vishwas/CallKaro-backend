@@ -314,33 +314,42 @@ async function assertFaceMatchesProfilePhotos({faceImageUrl, photos}) {
   let comparedAny = false;
 
   try {
-    for (const photo of targets) {
-      let targetBytes;
-      try {
-        targetBytes = await storageService.getObjectBuffer(photo);
-      } catch {
-        continue;
-      }
-      if (!targetBytes || targetBytes.length < 100) continue;
-
-      try {
-        const result = await rek.send(
-          new CompareFacesCommand({
-            SourceImage: {Bytes: sourceBytes},
-            TargetImage: {Bytes: targetBytes},
-            SimilarityThreshold: threshold,
-            QualityFilter: 'AUTO',
-          }),
-        );
-        comparedAny = true;
-        if ((result.FaceMatches || []).length > 0) {
-          return {ok: true, matchedSimilarity: result.FaceMatches[0].Similarity};
+    // All profile photos are read and compared at the same time (not one after another),
+    // which keeps the onboarding save fast.
+    const outcomes = await Promise.all(
+      targets.map(async photo => {
+        let targetBytes;
+        try {
+          targetBytes = await storageService.getObjectBuffer(photo);
+        } catch {
+          return null;
         }
-      } catch (error) {
-        // No detectable face in this profile photo: try the next one.
-        if (error?.name === 'InvalidParameterException') continue;
-        throw error;
-      }
+        if (!targetBytes || targetBytes.length < 100) return null;
+
+        try {
+          const result = await rek.send(
+            new CompareFacesCommand({
+              SourceImage: {Bytes: sourceBytes},
+              TargetImage: {Bytes: targetBytes},
+              SimilarityThreshold: threshold,
+              QualityFilter: 'AUTO',
+            }),
+          );
+          return {
+            compared: true,
+            similarity: (result.FaceMatches || [])[0]?.Similarity ?? null,
+          };
+        } catch (error) {
+          // No detectable face in this profile photo: ignore it.
+          if (error?.name === 'InvalidParameterException') return null;
+          throw error;
+        }
+      }),
+    );
+    comparedAny = outcomes.some(outcome => outcome?.compared);
+    const best = outcomes.find(outcome => outcome?.similarity != null);
+    if (best) {
+      return {ok: true, matchedSimilarity: best.similarity};
     }
   } catch (error) {
     const msg = String(error.message || error);

@@ -150,6 +150,8 @@ const receiverSchema = new mongoose.Schema(
     isOnline: {type: Boolean, default: false},
     /** Last chat/socket presence ping — used for Online indicators. */
     chatLastSeenAt: {type: Date, default: null, index: true},
+    /** Last ping from the receiver app's online service. Null when not pinging. */
+    lastPingAt: {type: Date, default: null},
     /** Last known leaderboard rank (for "moved up" UI). */
     previousRank: {type: Number, default: null},
     notificationPreferences: {

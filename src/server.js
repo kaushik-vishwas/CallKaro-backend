@@ -77,6 +77,13 @@ async function start() {
       console.error('[callerEvents.dispatch]', err?.message || err),
     );
   }, 15_000).unref();
+  // Receivers whose app stopped pinging (killed, no network) go offline after 5 minutes.
+  const receiverPresence = require('./services/receiver.service');
+  setInterval(() => {
+    receiverPresence.markStaleReceiversOffline().catch(err =>
+      console.error('[receiverPresence.sweep]', err?.message || err),
+    );
+  }, 60_000).unref();
   // Carries out receiver account deletions after their 72-hour window.
   const receiverAccountDeletion = require('./services/receiverAccountDeletion.service');
   setInterval(() => {

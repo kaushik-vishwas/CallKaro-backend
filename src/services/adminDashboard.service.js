@@ -713,6 +713,133 @@ async function getIdleReceivers({days = 7, page = 1, limit = 10} = {}) {
     }),
   };
 }
+/**
+ * Idle callers for the dashboard range: idle = time app-online − time on
+ * connected calls, both clipped to [range start, now]. Most idle first.
+ * Mirrors getIdleReceivers, but online time comes from CallerOnlineSession
+ * (socket presence), and call time is matched on Call.callerId.
+ */
+async function getIdleCallers({days = 7, page = 1, limit = 10} = {}) {
+  const CallerOnlineSession = require('../models/CallerOnlineSession');
+  const rangeDays = normalizeRange(days);
+  const pageSize = Math.min(50, Math.max(1, Number(limit) || 10));
+  const nowDate = new Date();
+  const since = rangeStart(rangeDays);
+
+  const overlapSeconds = (startExpr, endExpr) => ({
+    $divide: [
+      {
+        $subtract: [
+          {$min: [endExpr, nowDate]},
+          {$max: [startExpr, since]},
+        ],
+      },
+      1000,
+    ],
+  });
+
+  const [sessionRows, callRows] = await Promise.all([
+    CallerOnlineSession.aggregate([
+      {
+        $match: {
+          startedAt: {$lt: nowDate},
+          $or: [{endedAt: null}, {endedAt: {$gt: since}}],
+        },
+      },
+      {
+        $project: {
+          callerId: 1,
+          secs: overlapSeconds('$startedAt', {$ifNull: ['$endedAt', nowDate]}),
+        },
+      },
+      {$match: {secs: {$gt: 0}}},
+      {$group: {_id: '$callerId', online: {$sum: '$secs'}}},
+    ]),
+    Call.aggregate([
+      {
+        $match: {
+          connectedAt: {$ne: null, $lt: nowDate},
+          $or: [
+            {endedAt: {$gt: since}},
+            {endedAt: null, status: 'connected'},
+          ],
+        },
+      },
+      {
+        $project: {
+          callerId: 1,
+          secs: overlapSeconds('$connectedAt', {$ifNull: ['$endedAt', nowDate]}),
+        },
+      },
+      {$match: {secs: {$gt: 0}}},
+      {$group: {_id: '$callerId', onCall: {$sum: '$secs'}}},
+    ]),
+  ]);
+
+  const online = new Map(sessionRows.map(r => [r._id, r.online]));
+  const onCall = new Map(callRows.map(r => [r._id, r.onCall]));
+
+  // Only callers that still exist and aren't deleted: their sessions must not show up.
+  const existingIds = new Set(
+    await Caller.distinct('id', {deletedAt: null}),
+  );
+  const candidateIds = [...online.keys()].filter(id => existingIds.has(id));
+
+  const rows = [];
+  for (const callerId of candidateIds) {
+    const onlineSecs = online.get(callerId) || 0;
+    const callSecs = Math.min(onlineSecs, onCall.get(callerId) || 0);
+    const idleSecs = onlineSecs - callSecs;
+    rows.push({callerId, onlineSecs, callSecs, idleSecs});
+  }
+  // Most idle first; ties by online time, then id for a stable page order.
+  rows.sort(
+    (a, b) =>
+      b.idleSecs - a.idleSecs ||
+      b.onlineSecs - a.onlineSecs ||
+      a.callerId.localeCompare(b.callerId),
+  );
+
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(totalPages, Math.max(1, Number(page) || 1));
+  const slice = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  const profiles = await Caller.find({id: {$in: slice.map(r => r.callerId)}})
+    .select('id name avatarUrl')
+    .lean();
+  const byId = new Map(profiles.map(p => [p.id, p]));
+  const minutes = secs => Math.round(secs / 60);
+  const avatarKeys = slice.map(r => byId.get(r.callerId)?.avatarUrl || '');
+  const avatarUrls = await require('./storage.service')
+    .mapAccessUrls(avatarKeys)
+    .catch(() => avatarKeys);
+  const connected = require('../realtime/io').getConnectedCallerIds();
+
+  return {
+    rangeDays,
+    page: currentPage,
+    pageSize,
+    total,
+    totalPages,
+    callers: slice.map((r, i) => {
+      const p = byId.get(r.callerId) || {};
+      return {
+        rank: (currentPage - 1) * pageSize + i + 1,
+        id: r.callerId,
+        name: p.name || 'Caller',
+        avatarUrl: (avatarKeys[i] && avatarUrls[i]) || '',
+        isOnline: connected.has(r.callerId),
+        onlineMinutes: minutes(r.onlineSecs),
+        callMinutes: minutes(r.callSecs),
+        idleMinutes: minutes(r.idleSecs),
+        utilizationPct:
+          r.onlineSecs > 0 ? Math.round((r.callSecs / r.onlineSecs) * 100) : 0,
+      };
+    }),
+  };
+}
+
 /** Admin Earnings page data: every scenario in rupees for the last `days` days. */
 async function getAdminEarningsSummary(days) {
   return adminEarningsSummary(rangeStart(normalizeRange(days)));
@@ -722,4 +849,5 @@ module.exports = {
   getAdminEarningsSummary,
   getDashboardOverview,
   getIdleReceivers,
+  getIdleCallers,
 };

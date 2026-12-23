@@ -687,6 +687,43 @@ async function updateProfile(receiverId, payload = {}) {
   return {ok: true, receiver};
 }
 
+/** The receiver app pings every 10s while online; no ping for this long means the app is gone. */
+const PRESENCE_OFFLINE_AFTER_MS = 5 * 60 * 1000;
+
+/** Records one presence ping from an online receiver's app. */
+async function recordPresencePing(receiverId) {
+  const now = new Date();
+  await Receiver.updateOne(
+    {id: String(receiverId), isOnline: true},
+    {$set: {lastPingAt: now}},
+  );
+  return {at: now.toISOString()};
+}
+
+/**
+ * Marks online receivers offline once their app has stopped pinging for PRESENCE_OFFLINE_AFTER_MS.
+ * Receivers who are on a call are left alone. Receivers who never pinged are not touched.
+ */
+async function markStaleReceiversOffline(now = Date.now()) {
+  const cutoff = new Date(now - PRESENCE_OFFLINE_AFTER_MS);
+  const stale = await Receiver.find({
+    isOnline: true,
+    lastPingAt: {$ne: null, $lt: cutoff},
+  })
+    .select('id')
+    .lean();
+  if (!stale.length) return 0;
+  const ids = stale.map(row => row.id);
+  const busyIds = await require('./call.service').getBusyReceiverIds(ids);
+  let count = 0;
+  for (const id of ids) {
+    if (busyIds && busyIds.has(id)) continue;
+    const result = await setOnlineStatus(id, false);
+    if (result?.ok) count += 1;
+  }
+  return count;
+}
+
 async function setOnlineStatus(receiverId, isOnline) {
   const receiver = await findById(receiverId);
   if (!receiver) {
@@ -720,6 +757,8 @@ async function setOnlineStatus(receiverId, isOnline) {
   }
 
   receiver.isOnline = nextOnline;
+  // Pings start only once the app reports in; until then the sweeper leaves this receiver alone.
+  receiver.lastPingAt = null;
   await receiver.save();
   // Clear leftover ringing/connected rows so caller feed cannot stick on Busy.
   // Always force-close: toggle is from dashboard/profile, not an in-call UI.
@@ -1017,6 +1056,8 @@ async function getCallerFacingIdentity(receiver) {
 }
 
 module.exports = {
+  recordPresencePing,
+  markStaleReceiversOffline,
   getCallerFacingIdentity,
   buildOwnOnboardingLink,
   publicOnboardingReceiver,

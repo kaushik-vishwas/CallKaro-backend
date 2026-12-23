@@ -91,8 +91,13 @@ function markConnected(role, userId, socketId) {
     set = new Set();
     map.set(id, set);
   }
+  const wasOffline = set.size === 0;
   set.add(sid);
   touchPresence(role, id);
+  if (role === 'caller' && wasOffline) {
+    // First socket for this caller: start an app-online stretch (idle report).
+    require('../services/callerOnlineSession.service').trackOnline(id, new Date());
+  }
 }
 
 /**
@@ -109,6 +114,10 @@ function markDisconnected(role, userId, socketId) {
   set.delete(sid);
   if (set.size === 0) {
     map.delete(id);
+    if (role === 'caller') {
+      // Last socket gone: close the app-online stretch (idle report).
+      require('../services/callerOnlineSession.service').trackOffline(id, new Date());
+    }
     // Keep lastSeen briefly so a quick reconnect doesn't flash offline.
     return false;
   }

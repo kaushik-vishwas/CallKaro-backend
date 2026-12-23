@@ -38,11 +38,6 @@ const callSchema = new mongoose.Schema(
     },
     callerId: {type: String, required: true, index: true},
     receiverId: {type: String, required: true, index: true},
-    /**
-     * [call-diag] Temporary: what the server sent for call:accepted / call:connected
-     * (room, socket count, instance, time, and how many clients acked). Remove with diagnostics.
-     */
-    acceptDelivery: {type: mongoose.Schema.Types.Mixed, default: () => ({})},
     status: {
       type: String,
       enum: CALL_STATUSES,

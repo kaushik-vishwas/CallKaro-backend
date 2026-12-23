@@ -14,6 +14,8 @@ const pushDeviceTokenSchema = new mongoose.Schema(
     platform: {type: String, enum: ['android', 'ios', 'unknown'], default: 'unknown'},
     /** False once Expo reports the device as unregistered, or the user logs out. */
     active: {type: Boolean, default: true, index: true},
+    /** True when this app build has the native full-screen incoming-call service (data-only push). */
+    nativeCallAlerts: {type: Boolean, default: false},
     lastSeenAt: {type: Date, default: Date.now},
     failureCount: {type: Number, default: 0},
     lastError: {type: String, default: ''},
