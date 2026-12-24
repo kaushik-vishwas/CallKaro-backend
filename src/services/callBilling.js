@@ -12,8 +12,11 @@
  * so this allows one late beat (about 3s of jitter) before the pause starts.
  */
 const DISCONNECT_AFTER_MS = 8_000;
-/** Reconnection grace, counted from when the disconnect was noticed. */
-const RECONNECT_GRACE_MS = 30_000;
+/**
+ * Reconnection grace, counted from when the disconnect was noticed. Long enough for
+ * a poor mobile network or a Wi-Fi to mobile switch. Billing is paused during it.
+ */
+const RECONNECT_GRACE_MS = 90_000;
 
 function toMs(value) {
   if (value == null || value === '') return null;

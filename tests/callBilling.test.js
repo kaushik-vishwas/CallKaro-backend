@@ -161,13 +161,13 @@ test('reconnect before the deadline resumes; billing excludes the pause', () => 
   evaluatePresence(call, {role: 'receiver', nowMs: at(20)});
   const pauseStart = call.pauseStartedAt.getTime();
   assert.equal(pauseStart, at(5));
-  // Caller returns at 25s (before the 35s deadline).
+  // Caller returns at 25s (before the deadline).
   const back = evaluatePresence(call, {role: 'caller', nowMs: at(25)});
   assert.equal(back.paused, false);
   assert.equal(back.shouldFail, false);
   assert.equal(call.pausedMs, 20_000);
   // Deadline the server publishes = pause start + grace.
-  assert.equal(pauseStart + RECONNECT_GRACE_MS, at(35));
+  assert.equal(pauseStart + RECONNECT_GRACE_MS, at(5 + RECONNECT_GRACE_MS / 1000));
   // Billable time at 30s: 25s connected minus 20s paused (seconds from connect to 30s = 30 - 20).
   assert.equal(billableSecondsAt(call, at(30)), 10);
 });
