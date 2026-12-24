@@ -19,17 +19,20 @@ const {
   PutObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  GetBucketLocationCommand,
 } = require('@aws-sdk/client-s3');
 const {getSignedUrl} = require('@aws-sdk/s3-request-presigner');
 const {config} = require('../config');
 
 let s3Client = null;
+// Set when AWS reports the bucket lives in a different region than AWS_S3_REGION.
+let detectedRegion = null;
 
 function getS3Client() {
   if (s3Client) return s3Client;
 
   const clientConfig = {
-    region: config.s3Region,
+    region: detectedRegion || config.s3Region,
   };
 
   if (config.s3AccessKeyId && config.s3SecretAccessKey) {
@@ -46,6 +49,46 @@ function getS3Client() {
 
   s3Client = new S3Client(clientConfig);
   return s3Client;
+}
+
+function isWrongEndpointError(err) {
+  const msg = String(err?.message || '');
+  return (
+    err?.name === 'PermanentRedirect' ||
+    err?.$metadata?.httpStatusCode === 301 ||
+    /must be addressed using the specified endpoint/i.test(msg)
+  );
+}
+
+/**
+ * Sends a command. If AWS says the bucket must be reached through another
+ * endpoint (wrong AWS_S3_REGION), looks up the bucket's real region, switches
+ * the client to it and retries once.
+ */
+async function sendS3(makeCommand) {
+  try {
+    return await getS3Client().send(makeCommand());
+  } catch (err) {
+    if (!isWrongEndpointError(err)) throw err;
+    const current = detectedRegion || config.s3Region;
+    // GetBucketLocation must go through us-east-1, which works for any bucket.
+    const locator = new S3Client({
+      region: 'us-east-1',
+      credentials: config.s3AccessKeyId && config.s3SecretAccessKey
+        ? {accessKeyId: config.s3AccessKeyId, secretAccessKey: config.s3SecretAccessKey}
+        : undefined,
+    });
+    const loc = await locator.send(new GetBucketLocationCommand({Bucket: config.s3Bucket}));
+    const region = loc.LocationConstraint || 'us-east-1';
+    if (region === current) throw err;
+    console.warn(
+      `[storage] bucket "${config.s3Bucket}" is in ${region}, not ${current}. ` +
+        `Set AWS_S3_REGION=${region} in the server env.`,
+    );
+    detectedRegion = region;
+    s3Client = null;
+    return getS3Client().send(makeCommand());
+  }
 }
 
 function generateKey(folder, originalName) {
@@ -156,7 +199,6 @@ async function uploadFile({buffer, originalName, mimeType, folder}) {
   }
 
   const key = generateKey(folder, originalName);
-  const client = getS3Client();
 
   const putInput = {
     Bucket: config.s3Bucket,
@@ -171,7 +213,7 @@ async function uploadFile({buffer, originalName, mimeType, folder}) {
     putInput.ACL = 'public-read';
   }
 
-  await client.send(new PutObjectCommand(putInput));
+  await sendS3(() => new PutObjectCommand(putInput));
 
   const storageUrl = publicUrl(key);
   const accessUrl = await toAccessUrl(key);
@@ -186,13 +228,10 @@ async function uploadFile({buffer, originalName, mimeType, folder}) {
 
 async function deleteFile(key) {
   if (!key || !config.s3Bucket) return;
-  const client = getS3Client();
-  await client.send(
-    new DeleteObjectCommand({
-      Bucket: config.s3Bucket,
-      Key: key,
-    }),
-  );
+  await sendS3(() => new DeleteObjectCommand({
+    Bucket: config.s3Bucket,
+    Key: key,
+  }));
 }
 
 /** Read object bytes from S3 (for Rekognition, etc.). */
@@ -201,13 +240,10 @@ async function getObjectBuffer(urlOrKey) {
   if (!key || !config.s3Bucket) {
     throw new Error('Invalid storage key for download.');
   }
-  const client = getS3Client();
-  const response = await client.send(
-    new GetObjectCommand({
-      Bucket: config.s3Bucket,
-      Key: key,
-    }),
-  );
+  const response = await sendS3(() => new GetObjectCommand({
+    Bucket: config.s3Bucket,
+    Key: key,
+  }));
   const bytes = await response.Body.transformToByteArray();
   return Buffer.from(bytes);
 }
