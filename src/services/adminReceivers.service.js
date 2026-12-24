@@ -233,7 +233,7 @@ function toListItem(receiver, agent, rank, topPerformer, grossRevenue = 0) {
     id: receiver.id,
     code: receiverCode(receiver),
     name: receiver.name || '',
-    phone: '', // not on schema — placeholder
+    phone: receiver.phone || '',
     email: receiver.loginEmail || '',
     location: '', // not on schema — placeholder
     gender: genderLabel(receiver.gender),
@@ -807,6 +807,12 @@ async function approveReceiver(id) {
   addAdminNotice(receiver, 'approved', 'Your profile has been approved.');
   await receiver.save();
   await notifyReceiverSafely(receiver.id, wasSuspended ? 'activate' : 'approve');
+  if (!wasSuspended) {
+    // Approval email to the receiver's login email. Never blocks or fails the approval.
+    require('./email.service')
+      .sendReceiverApprovedEmail({to: receiver.loginEmail, name: receiver.name})
+      .catch(err => console.error('[admin.receiver.approvalEmail]', err?.message || err));
+  }
   return getReceiverDetail(receiver.id);
 }
 

@@ -96,4 +96,44 @@ async function sendOtpEmail({to, otp, purpose}) {
   }
 }
 
-module.exports = {sendOtpEmail, isEmailConfigured};
+/** Tells a receiver their profile was approved by admin. Never throws. */
+async function sendReceiverApprovedEmail({to, name = ''}) {
+  if (!to) {
+    return {sent: false, reason: 'no_email'};
+  }
+  const mailer = getTransporter();
+  const greeting = name ? `Hi ${name},` : 'Hi,';
+  const subject = 'Your Callkaro profile is approved';
+  const text = `${greeting}\n\nGood news! Your Callkaro receiver profile has been approved. Open the app and go online to start accepting calls.\n\n- Team Callkaro`;
+  const html = `
+    <div style="font-family: Arial, sans-serif; line-height: 1.5;">
+      <h2>Callkaro</h2>
+      <p>${greeting}</p>
+      <p>Good news! Your Callkaro receiver profile has been <strong>approved</strong>.</p>
+      <p>Open the app and go online to start accepting calls.</p>
+      <p>— Team Callkaro</p>
+    </div>
+  `;
+
+  if (!mailer) {
+    console.warn(`[EMAIL] Email not configured. Approval email not sent to ${to}.`);
+    return {sent: false, reason: 'email_not_configured'};
+  }
+
+  try {
+    await mailer.sendMail({
+      from: `"Callkaro" <${config.emailUser}>`,
+      to,
+      subject,
+      text,
+      html,
+    });
+    console.log(`[EMAIL] Approval email sent to ${to}`);
+    return {sent: true};
+  } catch (error) {
+    console.error(`[EMAIL] Failed to send approval email to ${to}:`, error.message || error);
+    return {sent: false, reason: 'email_send_failed'};
+  }
+}
+
+module.exports = {sendOtpEmail, sendReceiverApprovedEmail, isEmailConfigured};

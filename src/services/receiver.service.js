@@ -627,6 +627,7 @@ async function publicReceiverAppProfile(receiver) {
 
   return {
     ...publicReceiverAuth(receiver),
+    phone: receiver.phone || '',
     avatarUrl: photos[0] || '',
     bio: receiver.bio || '',
     languages: Array.isArray(receiver.languages) ? receiver.languages : [],

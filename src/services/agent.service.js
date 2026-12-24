@@ -91,6 +91,7 @@ function publicReceiverListItem(receiver, rank = null) {
   return {
     id: receiver.id,
     name: receiver.name,
+    phone: receiver.phone || '',
     level: receiver.level,
     status: STATUS_LABEL[receiver.status] || 'Inactive',
     statusKey: receiver.status,
