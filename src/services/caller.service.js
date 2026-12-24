@@ -544,14 +544,27 @@ function quickLoginPassword(deviceIp) {
 }
 
 /**
- * Dev-only: find or create a verified caller tied to one device LAN IP.
+ * Quick login is allowed from any IP unless QUICK_LOGIN_ALLOWED_IPS is set.
+ * Checks the real client IP (req.ip, set from the proxy chain), not the IP the
+ * client sends in its body, which the client can change.
+ */
+function isQuickLoginAllowed(req) {
+  const allowed = config.quickLoginAllowedIps || [];
+  if (!allowed.length) return true;
+  const raw = String(req?.ip || req?.socket?.remoteAddress || '');
+  const clientIp = raw.replace(/^::ffff:/, '');
+  return allowed.some(ip => ip.replace(/^::ffff:/, '') === clientIp);
+}
+
+/**
+ * Find or create a verified caller tied to one device IP.
  * Each IP gets its own account — other devices are unaffected.
  */
 async function quickLogin(deviceIp, req) {
-  if (!config.enableQuickLogin) {
+  if (!isQuickLoginAllowed(req)) {
     return {
       ok: false,
-      message: 'Quick login is not available.',
+      message: 'Quick login is not allowed from this network.',
       status: 403,
     };
   }

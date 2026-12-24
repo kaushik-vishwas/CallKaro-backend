@@ -20,6 +20,7 @@ const {
   DeleteObjectCommand,
   GetObjectCommand,
   GetBucketLocationCommand,
+  HeadBucketCommand,
 } = require('@aws-sdk/client-s3');
 const {getSignedUrl} = require('@aws-sdk/s3-request-presigner');
 const {config} = require('../config');
@@ -61,6 +62,33 @@ function isWrongEndpointError(err) {
 }
 
 /**
+ * Finds the bucket's region. HeadBucket answers with the real region in the
+ * x-amz-bucket-region header, even when the request went to the wrong region,
+ * and needs only s3:ListBucket-level access.
+ */
+async function lookupBucketRegion() {
+  const locator = new S3Client({
+    region: 'us-east-1',
+    credentials: config.s3AccessKeyId && config.s3SecretAccessKey
+      ? {accessKeyId: config.s3AccessKeyId, secretAccessKey: config.s3SecretAccessKey}
+      : undefined,
+  });
+  try {
+    await locator.send(new HeadBucketCommand({Bucket: config.s3Bucket}));
+    return 'us-east-1';
+  } catch (e) {
+    const header = e?.$response?.headers?.['x-amz-bucket-region'];
+    if (header) return header;
+    try {
+      const loc = await locator.send(new GetBucketLocationCommand({Bucket: config.s3Bucket}));
+      return loc.LocationConstraint || 'us-east-1';
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
  * Sends a command. If AWS says the bucket must be reached through another
  * endpoint (wrong AWS_S3_REGION), looks up the bucket's real region, switches
  * the client to it and retries once.
@@ -71,16 +99,8 @@ async function sendS3(makeCommand) {
   } catch (err) {
     if (!isWrongEndpointError(err)) throw err;
     const current = detectedRegion || config.s3Region;
-    // GetBucketLocation must go through us-east-1, which works for any bucket.
-    const locator = new S3Client({
-      region: 'us-east-1',
-      credentials: config.s3AccessKeyId && config.s3SecretAccessKey
-        ? {accessKeyId: config.s3AccessKeyId, secretAccessKey: config.s3SecretAccessKey}
-        : undefined,
-    });
-    const loc = await locator.send(new GetBucketLocationCommand({Bucket: config.s3Bucket}));
-    const region = loc.LocationConstraint || 'us-east-1';
-    if (region === current) throw err;
+    const region = await lookupBucketRegion();
+    if (!region || region === current) throw err;
     console.warn(
       `[storage] bucket "${config.s3Bucket}" is in ${region}, not ${current}. ` +
         `Set AWS_S3_REGION=${region} in the server env.`,

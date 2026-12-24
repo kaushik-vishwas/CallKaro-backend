@@ -217,12 +217,14 @@ const config = {
   /** RTC token lifetime in seconds (default 6h). */
   agoraTokenTtlSeconds: Number(process.env.AGORA_TOKEN_TTL_SECONDS || 21600),
   /**
-   * Dev convenience: one verified caller per device IP (quick.*@callkaro.dev).
-   * Disabled in production unless ENABLE_QUICK_LOGIN=true.
+   * Quick login: one verified caller per device IP (quick.*@callkaro.dev).
+   * Always on. QUICK_LOGIN_ALLOWED_IPS (comma-separated) limits it to those
+   * client IPs; empty means any IP may use it.
    */
-  enableQuickLogin:
-    String(process.env.ENABLE_QUICK_LOGIN || '').toLowerCase() === 'true' &&
-    process.env.NODE_ENV !== 'production',
+  quickLoginAllowedIps: (process.env.QUICK_LOGIN_ALLOWED_IPS || '')
+    .split(',')
+    .map(ip => ip.trim())
+    .filter(Boolean),
 };
 
 if (!config.mongoUri) {
